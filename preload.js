@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('api', {
   openFolder: (p) => ipcRenderer.invoke('shell:openFolder', p),
   clipboardRead: () => ipcRenderer.invoke('clipboard:read'),
   clipboardWrite: (t) => ipcRenderer.invoke('clipboard:write', t),
+  clipboardSaveImage: () => ipcRenderer.invoke('clipboard:saveImage'),
   exists: (p) => ipcRenderer.invoke('fs:exists', p),
   dataPath: () => ipcRenderer.invoke('data:path'),
   exportData: (s) => ipcRenderer.invoke('data:export', s),

@@ -382,6 +382,19 @@ function promptLabel(text, ta, proj) {
     e.preventDefault();
     insertPaths(ta, files.map(f => api.pathForFile(f)).filter(Boolean), proj);
   });
+  // Ctrl+V de print (imagem na área de transferência) ou de arquivos copiados no Explorer: insere o caminho
+  ta.addEventListener('paste', async (e) => {
+    const cd = e.clipboardData;
+    if (!cd || cd.getData('text/plain')) return; // texto: colagem normal
+    const files = [...(cd.files || [])].map(f => api.pathForFile(f)).filter(Boolean);
+    if (files.length) { e.preventDefault(); insertPaths(ta, files, proj); return; }
+    if (![...(cd.items || [])].some(it => it.type.startsWith('image/'))) return;
+    e.preventDefault();
+    const file = await api.clipboardSaveImage();
+    if (!file) { toast('Não consegui ler a imagem da área de transferência', true); return; }
+    insertAtCursor(ta, fmtPath(file, proj));
+    toast('🖼 Print colado — vai junto com o prompt');
+  });
   const pick = (kind) => async () => insertPaths(ta, await api.pickPaths(kind, proj?.path), proj);
   return h('div', { class: 'label-row' },
     h('label', null, text),
@@ -905,7 +918,12 @@ function registerSession(ui_, info, replay = null) {
     }
     if (e.ctrlKey && k === 'v') {
       e.preventDefault();
-      api.clipboardRead().then(t => { if (t) term.paste(t); });
+      api.clipboardRead().then(async (t) => {
+        if (t) { term.paste(t); return; }
+        // sem texto: se for um print, salva e cola o caminho (o Claude/Codex anexa a imagem)
+        const file = await api.clipboardSaveImage();
+        if (file) term.paste(/\s/.test(file) ? `"${file}" ` : `${file} `);
+      });
       return false;
     }
     if (e.shiftKey && e.key === 'Enter' && kind === 'claude') { api.pty.write(s.id, '\x1b\r'); e.preventDefault(); return false; }

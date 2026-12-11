@@ -237,6 +237,7 @@ Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 
 | Ctrl+F | buscar |
 | Ctrl+S / Ctrl+Enter | salvar / executar no diálogo |
 | Ctrl+C (com seleção) / Ctrl+V | copiar / colar no terminal |
+| Ctrl+V com um print copiado | no prompt ou no terminal: salva a imagem em `%APPDATA%\2M Prompt\imagens` e cola o caminho, que o Claude/Codex anexam |
 | Ctrl+Shift+R | reiniciar o app (as sessões continuam) |
 | Shift+Enter (Claude) | nova linha |
 | F12 | DevTools |

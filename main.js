@@ -778,6 +778,20 @@ function copySecret(t) {
 ipcMain.handle('secret:copy', (_e, b64) => copySecret(decryptSecret(b64)));
 ipcMain.handle('secret:copyPlain', (_e, t) => copySecret(String(t || '')));
 ipcMain.handle('clipboard:write', (_e, t) => { clipboard.writeText(t); return true; });
+// Print na área de transferência (Win+Shift+S, PrtSc): salva como PNG e devolve o caminho,
+// que vai no texto do prompt — o Claude Code e o Codex anexam a imagem pelo caminho.
+ipcMain.handle('clipboard:saveImage', () => {
+  const img = clipboard.readImage();
+  if (img.isEmpty()) return null;
+  const dir = path.join(app.getPath('userData'), 'imagens');
+  fs.mkdirSync(dir, { recursive: true });
+  const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  let file = path.join(dir, `print_${stamp}.png`);
+  for (let i = 2; fs.existsSync(file); i++) file = path.join(dir, `print_${stamp}_${i}.png`);
+  fs.writeFileSync(file, img.toPNG());
+  return file;
+});
 ipcMain.handle('fs:exists', (_e, p) => !!p && fs.existsSync(p));
 ipcMain.handle('data:path', () => DATA_FILE());
 
