@@ -239,6 +239,13 @@ function watchCode() {
 }
 ipcMain.handle('app:codeStatus', () => changedCode());
 ipcMain.handle('app:selfInfo', () => ({ path: __dirname }));
+// uma sessão terminou: pisca o ícone na barra de tarefas (se a janela não estiver em foco)
+ipcMain.on('app:attention', () => { if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(true); });
+ipcMain.on('app:show', () => {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+});
 
 // scripts do package.json (projetos Node.js)
 ipcMain.handle('node:scripts', (_e, dir) => {
@@ -830,6 +837,7 @@ function createWindow() {
     },
   });
   Menu.setApplicationMenu(null);
+  win.on('focus', () => win.flashFrame(false));
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.on('before-input-event', (_e, input) => {
     if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools();

@@ -85,7 +85,7 @@ function defaultState() {
     prompts: [],
     currentProjectId: null,
     promptsWidth: 470,
-    settings: { claudePath: '', codexPath: '', fontSize: 13, markUsed: true, openBrowserOnRun: false },
+    settings: { claudePath: '', codexPath: '', fontSize: 13, markUsed: true, openBrowserOnRun: false, notifyDone: true },
   };
 }
 
@@ -118,8 +118,16 @@ function renderProjects() {
     const ps = projectPrompts(p.id);
     const nPronto = ps.filter(x => x.status === 'pronto').length;
     const nEspera = ps.filter(x => x.status === 'espera').length;
+    const nRascunho = ps.filter(x => x.status === 'rascunho').length;
+    const nUsado = ps.filter(x => x.status === 'usado').length;
     const live = [...sessions.values()].some(s => s.projectId === p.id && s.alive);
     const srv = djangoSessionOf(p.id);
+    const act = projectActivity(p.id);
+    const ACT_CHIP = {
+      busy: ['⟳ rodando', 'O Claude/Codex está trabalhando'],
+      wait: ['● sua vez', 'O agente parou esperando você aprovar ou escolher algo'],
+      done: ['✓ terminou', 'O agente terminou — abra o projeto para ver'],
+    };
     const li = h('li', {
       class: (p.id === state.currentProjectId ? 'active' : '') + (p.self ? ' self' : '') + (p.pinned ? ' pinned' : ''),
       title: p.self ? `${p.path}\nO próprio 2M Prompt: altere com o Claude e clique em ↻ Aplicar mudanças` : p.path,
@@ -128,12 +136,16 @@ function renderProjects() {
     },
       h('div', { class: 'p-name' },
         p.self ? h('img', { class: 'self-icon', src: 'icon.png', alt: '' }) : null,
-        live && h('span', { class: 'live', title: 'Sessão aberta' }), h('span', { class: 'p-title' }, p.name),
+        live && h('span', { class: 'live' + (act === 'busy' ? ' busy' : ''), title: act === 'busy' ? 'Rodando' : 'Sessão aberta' }), h('span', { class: 'p-title' }, p.name),
+        act ? h('span', { class: 'p-act ' + act, title: ACT_CHIP[act][1] }, ACT_CHIP[act][0]) : null,
         p.self ? h('span', { class: 'self-tag' }, 'este app') : p.pinned ? h('span', { class: 'pin', title: 'Fixado no topo' }, '📌') : null),
       h('div', { class: 'p-meta' },
         nPronto ? h('span', { class: 'n-pronto' }, `${nPronto} pronto${nPronto > 1 ? 's' : ''}`) : null,
         nEspera ? h('span', { class: 'n-espera' }, `${nEspera} aguardando`) : null,
-        !nPronto && !nEspera ? h('span', null, `${ps.length} prompt${ps.length === 1 ? '' : 's'}`) : null,
+        nRascunho ? h('span', { class: 'n-rascunho' }, `${nRascunho} rascunho${nRascunho > 1 ? 's' : ''}`) : null,
+        !nPronto && !nEspera && !nRascunho
+          ? h('span', { title: nUsado ? `${nUsado} já usado${nUsado > 1 ? 's' : ''}` : '' }, nUsado ? 'nenhum pendente' : 'sem prompts')
+          : null,
         srv ? h('a', { class: 'n-server', href: '#', title: `Abrir ${djangoUrl(srv)} no navegador`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); openUrl(djangoUrl(srv)); } }, `▶ :${srv.port}`) : null,
         p.self && appUpdated ? h('span', { class: 'n-update', title: 'O código mudou: clique em ↻ Aplicar mudanças' }, '⟳ atualizado') : null,
       ),
@@ -750,6 +762,7 @@ async function openSettings() {
   const x = mkPath('codexPath', 'Executável do Codex', bins.codex);
   const font = h('input', { type: 'text', value: String(s.fontSize || 13) });
   const mark = h('input', { type: 'checkbox', checked: !!s.markUsed });
+  const notify = h('input', { type: 'checkbox', checked: s.notifyDone !== false });
   const dataPath = await api.dataPath();
   const m = openModal({
     title: 'Configurações', narrow: true,
@@ -758,6 +771,7 @@ async function openSettings() {
       h('div', { class: 'hint' }, 'Deixe em branco para usar o que está no PATH.'),
       h('div', { class: 'row' }, h('div', null, h('label', null, 'Fonte do terminal (px)'), font), h('div')),
       h('label', { class: 'check', style: { marginTop: '14px' } }, mark, 'Por padrão, marcar prompt como “Usado” ao executar'),
+      h('label', { class: 'check' }, notify, 'Avisar (notificação do Windows) quando o Claude/Codex terminar ou precisar de mim'),
       h('div', { class: 'section-title' }, '✨ Integração com IA'),
       h('div', { class: 'hint' }, 'As sessões do Claude e do Codex abertas pelo 2M Prompt já conseguem salvar prompts aqui (marcados como “feitos por IA”). É só pedir, por exemplo:'),
       h('div', { class: 'ai-example' }, 'sugira 5 prompts para melhorar o cadastro de clientes e salve no 2M Prompt'),
@@ -774,6 +788,7 @@ async function openSettings() {
         s.claudePath = c.inp.value.trim(); s.codexPath = x.inp.value.trim();
         s.fontSize = Math.max(9, Math.min(24, parseInt(font.value, 10) || 13));
         s.markUsed = mark.checked;
+        s.notifyDone = notify.checked;
         for (const ss of sessions.values()) { ss.term.options.fontSize = s.fontSize; }
         fitActive();
         save(); m.close(); toast('Configurações salvas');
@@ -858,6 +873,7 @@ async function openSession({ project, kind, prompt = null, title = null, extraAr
     ...(django ? { port: django.port, host: django.host, path: django.path || '/', ready: false, tail: '' } : {}),
     ...(ssh ? { sshPass: ssh.pass || null, tail: '' } : {}),
   });
+  muteActivity(s, 2500); // tela de abertura do Claude/Codex
   if (pasteLater) setTimeout(() => sendToSession(s, pasteLater), 5000);
   activateSession(s.id);
   renderProjects();
@@ -907,8 +923,13 @@ function registerSession(ui_, info, replay = null) {
   }
   if (pendingData.has(s.id)) { for (const [d, off] of pendingData.get(s.id)) feedSession(s, d, off); pendingData.delete(s.id); }
 
-  term.onData(d => { if (s.alive) api.pty.write(s.id, d); });
-  term.onResize(({ cols, rows }) => { if (s.alive) api.pty.resize(s.id, cols, rows); });
+  term.onData(d => {
+    if (!s.alive) return;
+    s.lastInput = Date.now();
+    if (s.attn) { s.attn = null; activityChanged(); }
+    api.pty.write(s.id, d);
+  });
+  term.onResize(({ cols, rows }) => { if (s.alive) { muteActivity(s, 800); api.pty.resize(s.id, cols, rows); } });
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true;
     const k = e.key.toLowerCase();
@@ -949,6 +970,7 @@ async function restoreSessions() {
     // força o Claude/Codex a redesenhar a tela no tamanho novo
     if (it.alive && (m.kind === 'claude' || m.kind === 'codex')) {
       const { cols, rows } = s.term;
+      muteActivity(s, 1500); // o redesenho não é trabalho do agente
       api.pty.resize(s.id, Math.max(20, cols - 1), rows);
       setTimeout(() => api.pty.resize(s.id, cols, rows), 150);
     }
@@ -1007,9 +1029,10 @@ function showUpdateBar(files) {
 // Cola o texto (bracketed paste, para não enviar linha a linha) e aperta Enter.
 function sendToSession(s, text) {
   const t = text.replace(/\r\n/g, '\n');
+  s.lastInput = Date.now(); s.attn = null;
   if (s.kind === 'claude' || s.kind === 'codex' || s.term.modes.bracketedPasteMode) api.pty.write(s.id, '\x1b[200~' + t + '\x1b[201~');
   else api.pty.write(s.id, t);
-  setTimeout(() => { if (s.alive) api.pty.write(s.id, '\r'); }, Math.min(1500, 250 + t.length / 20));
+  setTimeout(() => { if (s.alive) { s.lastInput = Date.now(); api.pty.write(s.id, '\r'); } }, Math.min(1500, 250 + t.length / 20));
 }
 
 function activateSession(id) {
@@ -1041,10 +1064,12 @@ function renderTerminals() {
   let active = proj ? ui.activeByProject[proj.id] : null;
   if (!mine.find(s => s.id === active)) active = mine.length ? mine[mine.length - 1].id : null;
   if (proj) ui.activeByProject[proj.id] = active;
+  if (clearSeenAttn()) { renderProjects(); updateWindowTitle(); }
 
+  const actTip = (s) => (s.busy ? ' — rodando…' : s.attn === 'wait' ? ' — precisa de você' : s.attn === 'done' ? ' — terminou' : '');
   $('#term-tabs').replaceChildren(...mine.map(s => h('div', {
-    class: `ttab ${s.kind}` + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead'),
-    title: s.alive ? s.title : s.title + ' (encerrada)',
+    class: `ttab ${s.kind}` + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead') + (s.busy ? ' busy' : s.attn ? ' attn-' + s.attn : ''),
+    title: s.alive ? s.title + actTip(s) : s.title + ' (encerrada)',
     onclick: () => activateSession(s.id),
     onauxclick: (e) => { if (e.button === 1) closeSession(s.id); },
   }, h('span', { class: 'dot' }), h('span', { class: 'ttl' }, s.title),
@@ -1099,6 +1124,7 @@ function feedSession(s, d, off) {
 
 function sessionOutput(s, d) {
   s.term.write(d);
+  trackActivity(s);
   if (s.kind === 'ssh' && s.sshPass) {
     // preenche a senha uma única vez, quando o ssh pedir (se errar, você digita)
     s.tail = (s.tail + d.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '')).slice(-300);
@@ -1115,11 +1141,115 @@ const exitMessage = (s, code) => (s.kind === 'django'
 api.pty.onExit((id, code) => {
   const s = sessions.get(id);
   if (!s) return;
-  s.alive = false;
+  s.alive = false; s.busy = false; s.attn = null;
   if (s.srvBar) renderSrvBar(s);
   s.term.write(exitMessage(s, code));
   renderTerminals(); renderProjects();
 });
+
+// ------------------------------------------------------------ atividade das sessões (rodando / terminou)
+// Enquanto o Claude ou o Codex trabalham, o "spinner" deles redesenha a tela sem parar.
+// Saída contínua = rodando; alguns segundos sem saída = terminou (ou esperando você aprovar algo).
+// O que é eco da digitação ou redesenho por mudança de tamanho não conta.
+const ACT = { echoMs: 350, gapMs: 1000, startMs: 1200, quietMs: 4000, minTaskMs: 4000 };
+const isAgent = (s) => s.kind === 'claude' || s.kind === 'codex';
+const muteActivity = (s, ms) => { s.muteUntil = Date.now() + ms; };
+// textos que o Claude/Codex mostram quando param para pedir permissão ou uma escolha
+const ASKING_RE = /Do you want to|Would you like to|Allow command|Yes, proceed|Press enter to confirm|Enter to select|\(y\/n\)/i;
+
+function trackActivity(s) {
+  if (!isAgent(s) || !s.alive) return;
+  const t = Date.now();
+  if (t < (s.muteUntil || 0) || t - (s.lastInput || 0) < ACT.echoMs) return;
+  if (!s.actStart || t - (s.lastOut || 0) > ACT.gapMs) s.actStart = t; // começou um trecho novo de saída
+  s.lastOut = t;
+  if (!s.busy && t - s.actStart >= ACT.startMs) {
+    s.busy = true; s.busySince = s.actStart; s.attn = null;
+    activityChanged();
+  }
+}
+
+function screenText(s) {
+  const b = s.term.buffer.active;
+  const out = [];
+  for (let i = b.viewportY; i < b.viewportY + s.term.rows; i++) out.push(b.getLine(i)?.translateToString(true) || '');
+  return out.join('\n');
+}
+
+const sessionVisible = (s) => document.hasFocus() && s.projectId === state.currentProjectId && ui.activeByProject[s.projectId] === s.id;
+
+function finishActivity(s) {
+  s.busy = false;
+  const dur = (s.lastOut || 0) - (s.busySince || 0);
+  if (dur >= ACT.minTaskMs) {
+    const asking = ASKING_RE.test(screenText(s));
+    if (!sessionVisible(s)) {
+      s.attn = asking ? 'wait' : 'done';
+      notifyActivity(s, asking, dur);
+    }
+  }
+  activityChanged();
+}
+
+function fmtDur(ms) {
+  const sec = Math.round(ms / 1000);
+  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}min${sec % 60 ? ` ${sec % 60}s` : ''}`;
+}
+
+function notifyActivity(s, asking, dur) {
+  if (state.settings.notifyDone === false) return;
+  const proj = state.projects.find(p => p.id === s.projectId);
+  const title = asking ? `${proj?.name || 'Projeto'}: ${AGENTS[s.kind]} precisa de você` : `${proj?.name || 'Projeto'}: ${AGENTS[s.kind]} terminou`;
+  const body = asking ? `${s.title} está esperando uma resposta.` : `${s.title} · trabalhou por ${fmtDur(dur)}`;
+  api.app.attention();
+  try {
+    const n = new Notification(title, { body, icon: 'icon.png', tag: 'sess-' + s.id });
+    n.onclick = () => openSessionFromNotice(s.id);
+  } catch {}
+}
+
+function openSessionFromNotice(id) {
+  const s = sessions.get(id);
+  api.app.show();
+  if (!s) return;
+  if (state.currentProjectId !== s.projectId) selectProject(s.projectId);
+  activateSession(id);
+}
+
+// "terminou" some quando você olha a aba (com a janela em foco) ou digita nela
+function clearSeenAttn() {
+  let changed = false;
+  for (const s of sessions.values()) if (s.attn && sessionVisible(s)) { s.attn = null; changed = true; }
+  return changed;
+}
+
+// projeto: rodando > precisa de você > terminou
+function projectActivity(pid) {
+  const mine = [...sessions.values()].filter(s => s.projectId === pid && s.alive && isAgent(s));
+  if (mine.some(s => s.busy)) return 'busy';
+  if (mine.some(s => s.attn === 'wait')) return 'wait';
+  if (mine.some(s => s.attn === 'done')) return 'done';
+  return null;
+}
+
+let actRender = 0;
+function activityChanged() {
+  cancelAnimationFrame(actRender);
+  actRender = requestAnimationFrame(() => { renderProjects(); renderTerminals(); updateWindowTitle(); });
+}
+
+function updateWindowTitle() {
+  const all = [...sessions.values()].filter(s => s.alive && isAgent(s));
+  const busy = all.filter(s => s.busy).length;
+  const attn = all.filter(s => s.attn).length;
+  document.title = (busy ? `⟳${busy} ` : '') + (attn ? `✓${attn} ` : '') + '2M Prompt';
+}
+
+setInterval(() => {
+  const t = Date.now();
+  for (const s of sessions.values()) if (s.busy && (!s.alive || t - (s.lastOut || 0) > ACT.quietMs)) finishActivity(s);
+}, 1000);
+window.addEventListener('focus', () => { if (clearSeenAttn()) activityChanged(); });
 
 async function newSession(kind, extraArgs = [], title = null) {
   const proj = currentProject();

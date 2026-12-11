@@ -49,6 +49,7 @@ O 2M Prompt organiza isso **por projeto (pasta de código)**: cada prompt tem um
 | 🗂️ **Prompts por projeto** | Status *Pronto · Aguardando · Rascunho · Usado*, notas, busca, arrastar para ordenar |
 | ▶️ **Usar com um clique** | Manda para uma sessão aberta, abre uma nova no app ou no Windows Terminal, ou só copia |
 | 🖥️ **Terminais integrados** | Claude, Codex, PowerShell e SSH em abas (xterm.js + node-pty) |
+| 🔔 **Aviso de “terminou”** | Cada projeto mostra *⟳ rodando*, *✓ terminou* ou *● sua vez*; notificação do Windows e ícone piscando na barra de tarefas |
 | ✨ **Prompts escritos pela IA** | Gerador no app + servidor **MCP** próprio: o agente salva prompts direto na sua fila |
 | 🐍 **Django** | Runserver com porta livre automática, `migrate` antes, link clicável e logins de teste |
 | 🟩 **Node.js** | Lista os scripts do `package.json` e roda com um clique |

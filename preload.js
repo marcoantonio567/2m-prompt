@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld('api', {
     codeStatus: () => ipcRenderer.invoke('app:codeStatus'),
     selfInfo: () => ipcRenderer.invoke('app:selfInfo'),
     onCodeChanged: (cb) => ipcRenderer.on('app:codeChanged', (_e, files) => cb(files)),
+    attention: () => ipcRenderer.send('app:attention'),
+    show: () => ipcRenderer.send('app:show'),
   },
 
   pty: {
