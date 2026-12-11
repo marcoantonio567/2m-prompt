@@ -72,6 +72,8 @@ label.check { display: flex; align-items: center; gap: 8px; color: var(--text); 
 .p-meta .n-pronto { color: var(--st-pronto); }
 .p-meta .n-espera { color: var(--st-espera); }
 .p-meta .n-rascunho { color: var(--st-rascunho); }
+.p-meta .n-git { color: var(--accent); text-decoration: none; }
+.p-meta .n-git:hover { text-decoration: underline; }
 .side-foot { padding: 10px; border-top: 1px solid var(--line); }
 .side-foot button { width: 100%; text-align: left; }
 

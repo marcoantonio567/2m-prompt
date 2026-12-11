@@ -123,6 +123,8 @@ function renderProjects() {
     const live = [...sessions.values()].some(s => s.projectId === p.id && s.alive);
     const srv = djangoSessionOf(p.id);
     const act = projectActivity(p.id);
+    // commit pendente: só avisa quando nenhum agente está mexendo (nem esperando você no meio da tarefa)
+    const nGit = act === 'busy' || act === 'wait' ? 0 : gitPending(p.id);
     const ACT_CHIP = {
       busy: ['⟳ rodando', 'O Claude/Codex está trabalhando'],
       wait: ['● sua vez', 'O agente parou esperando você aprovar ou escolher algo'],
@@ -146,6 +148,11 @@ function renderProjects() {
         !nPronto && !nEspera && !nRascunho
           ? h('span', { title: nUsado ? `${nUsado} já usado${nUsado > 1 ? 's' : ''}` : '' }, nUsado ? 'nenhum pendente' : 'sem prompts')
           : null,
+        nGit ? h('a', {
+          class: 'n-git', href: '#',
+          title: `${nGit} arquivo(s) alterado(s) esperando commit — clique para commitar`,
+          onclick: (e) => { e.preventDefault(); e.stopPropagation(); selectProject(p.id); gitDialog(); },
+        }, `⎇ ${nGit} p/ commit`) : null,
         srv ? h('a', { class: 'n-server', href: '#', title: `Abrir ${djangoUrl(srv)} no navegador`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); openUrl(djangoUrl(srv)); } }, `▶ :${srv.port}`) : null,
         p.self && appUpdated ? h('span', { class: 'n-update', title: 'O código mudou: clique em ↻ Aplicar mudanças' }, '⟳ atualizado') : null,
       ),
@@ -1189,6 +1196,9 @@ function finishActivity(s) {
     }
   }
   activityChanged();
+  // o agente parou: vê se deixou arquivos para commitar
+  const proj = state.projects.find(p => p.id === s.projectId);
+  refreshProjectGit(proj).then(ch => { if (ch) renderProjects(); });
 }
 
 function fmtDur(ms) {
@@ -1542,9 +1552,45 @@ async function refreshGit(force = false) {
   const c = gitCache.get(proj.id);
   let info;
   if (!force && c && Date.now() - c.at < 4000) info = c.info;
-  else { info = await api.git.status(proj.path); gitCache.set(proj.id, { at: Date.now(), info }); }
+  else {
+    const before = gitPending(proj.id);
+    info = await api.git.status(proj.path);
+    gitCache.set(proj.id, { at: Date.now(), info });
+    if (gitPending(proj.id) !== before) renderProjects();
+  }
   if (currentProject()?.id === proj.id) renderGitBadge(info);
   return info;
+}
+
+// quantos arquivos esperando commit (usa o último status conhecido)
+function gitPending(pid) {
+  const i = gitCache.get(pid)?.info;
+  return i?.isRepo ? (i.files?.length || 0) : 0;
+}
+
+// atualiza o status git de um projeto qualquer (não só o aberto)
+async function refreshProjectGit(p) {
+  if (!p?.path) return false;
+  const before = gitPending(p.id);
+  try { gitCache.set(p.id, { at: Date.now(), info: await api.git.status(p.path) }); }
+  catch { return false; }
+  return gitPending(p.id) !== before;
+}
+
+// varre todos os projetos de tempos em tempos para avisar na lista lateral;
+// pula os que têm agente trabalhando (o aviso só aparece quando ele para)
+let gitScanning = false;
+async function scanAllGit() {
+  if (gitScanning) return;
+  gitScanning = true;
+  let changed = false;
+  try {
+    for (const p of state.projects) {
+      if (projectActivity(p.id) === 'busy') continue;
+      if (await refreshProjectGit(p)) changed = true;
+    }
+  } finally { gitScanning = false; }
+  if (changed) renderProjects();
 }
 
 function renderGitBadge(info) {
@@ -2183,7 +2229,8 @@ function renderAll() {
   $('#btn-git').onclick = () => gitDialog();
   $('#btn-access').onclick = () => accessDialog(currentProject());
   $('#proj-git').onclick = () => gitDialog();
-  window.addEventListener('focus', () => { if (!modalStack.length) refreshGit(true); });
+  window.addEventListener('focus', () => { if (!modalStack.length) refreshGit(true); scanAllGit(); });
+  setInterval(scanAllGit, 30000);
 
   $('#btn-restart').onclick = restartApp;
   await ensureSelfProject();
@@ -2193,4 +2240,5 @@ function renderAll() {
   setupSplitter();
   renderAll();
   await restoreSessions();
+  scanAllGit();
 })();
