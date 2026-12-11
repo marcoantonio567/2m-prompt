@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+  <title>2M Prompt</title>
+  <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <!-- ============ Projetos ============ -->
+    <aside id="sidebar">
+      <div class="brand">
+        <span class="brand-mark">▚</span>
+        <span>2M Prompt</span>
+      </div>
+      <div class="side-head">
+        <span>Projetos</span>
+        <button class="icon-btn" id="btn-add-project" title="Novo projeto">＋</button>
+      </div>
+      <ul id="project-list"></ul>
+      <div class="side-foot">
+        <div class="update-bar hidden" id="update-bar"></div>
+        <div class="foot-btns">
+          <button class="ghost" id="btn-settings">⚙ Configurações</button>
+          <button class="ghost" id="btn-restart" title="Reinicia o 2M Prompt sem parar as sessões (Ctrl+Shift+R)">↻</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ============ Prompts ============ -->
+    <section id="prompts-panel">
+      <div id="no-project" class="empty-state hidden">
+        <h2>Nenhum projeto ainda</h2>
+        <p>Crie um projeto apontando para a pasta do seu código. Os prompts ficam guardados por projeto.</p>
+        <button class="primary" id="btn-add-project-2">＋ Novo projeto</button>
+      </div>
+
+      <div id="project-view" class="hidden">
+        <header class="proj-header">
+          <div class="proj-title">
+            <h1 id="proj-name"></h1>
+            <div class="self-badge hidden" id="self-badge">🛠 este app · Node.js</div>
+            <div class="proj-path" id="proj-path" title="Abrir pasta"></div>
+            <div class="proj-git" id="proj-git" title="Git: clique para commit / push"></div>
+          </div>
+          <div class="proj-actions">
+            <button class="small git-btn" id="btn-git" title="Commit e push">⎇ Git</button>
+            <button class="small" id="btn-access" title="VPS e logins do sistema">🔑</button>
+            <button class="icon-btn" id="btn-edit-project" title="Editar projeto">✎</button>
+            <button class="primary small" id="btn-add-prompt" title="Novo prompt (Ctrl+N)">＋ Prompt</button>
+          </div>
+        </header>
+
+        <div class="self-strip hidden" id="self-strip"></div>
+        <div class="toolbar">
+          <div class="tabs" id="filter-tabs"></div>
+        </div>
+        <div class="source-row" id="source-row">
+          <span class="src-label">Origem</span>
+          <div class="tabs" id="source-tabs"></div>
+          <span class="spacer"></span>
+          <button class="small ai-btn" id="btn-ai-gen" title="A IA lê o projeto e escreve prompts para você">✨ Gerar com IA</button>
+        </div>
+        <div class="search-row">
+          <input type="search" id="search" placeholder="Buscar nos prompts…  (Ctrl+F)">
+        </div>
+
+        <ul id="prompt-list"></ul>
+        <div id="prompt-empty" class="empty-list hidden"></div>
+      </div>
+    </section>
+
+    <div id="splitter" title="Arraste para redimensionar"></div>
+
+    <!-- ============ Terminais ============ -->
+    <section id="term-panel">
+      <div class="term-bar">
+        <div id="term-tabs"></div>
+        <div class="term-new">
+          <button class="small" id="btn-new-session" title="Abrir nova sessão neste projeto (Claude, Codex ou Terminal)">＋ Nova sessão ▾</button>
+          <button class="small run" id="btn-runserver" title="python manage.py migrate + runserver">▶ Runserver</button>
+        </div>
+      </div>
+      <div id="term-host">
+        <div id="term-empty" class="empty-state">
+          <h2>Nenhuma sessão aberta</h2>
+          <p>Abra uma sessão do <b>Claude</b> ou do <b>Codex</b> na pasta do projeto, ou clique em <b>▶ Usar</b> num prompt para começar uma sessão já com ele.</p>
+          <p class="muted">Com uma sessão aberta, <b>▶ Usar</b> pode mandar o prompt direto para ela.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="menu" class="menu hidden"></div>
+  <div id="modal-root"></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="../node_modules/@xterm/addon-web-links/lib/addon-web-links.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
