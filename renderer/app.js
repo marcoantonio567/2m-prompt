@@ -108,6 +108,16 @@ function orderedProjects() {
   return state.projects.map((p, i) => [p, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
 }
 
+// o prompt enviado mais recentemente (pela data da última execução)
+function lastRunPrompt(ps) {
+  let best = null, bestAt = '';
+  for (const p of ps) {
+    const at = p.runs?.length ? p.runs[p.runs.length - 1].at : '';
+    if (at > bestAt) { best = p; bestAt = at; }
+  }
+  return best;
+}
+
 function renderProjects() {
   const ul = $('#project-list');
   ul.replaceChildren();
@@ -146,7 +156,11 @@ function renderProjects() {
         nEspera ? h('span', { class: 'n-espera' }, `${nEspera} aguardando`) : null,
         nRascunho ? h('span', { class: 'n-rascunho' }, `${nRascunho} rascunho${nRascunho > 1 ? 's' : ''}`) : null,
         !nPronto && !nEspera && !nRascunho
-          ? h('span', { title: nUsado ? `${nUsado} já usado${nUsado > 1 ? 's' : ''}` : '' }, nUsado ? 'nenhum pendente' : 'sem prompts')
+          ? (nUsado && (act === 'busy' || act === 'wait')
+            // sem nada pendente, mas o agente ainda está no último prompt enviado
+            ? h('span', { class: 'n-running', title: lastRunPrompt(ps) ? `Último prompt: ${lastRunPrompt(ps).title}` : '' },
+                act === 'busy' ? 'rodando o último' : 'no último (sua vez)')
+            : h('span', { title: nUsado ? `${nUsado} já usado${nUsado > 1 ? 's' : ''}` : '' }, nUsado ? 'nenhum pendente' : 'sem prompts'))
           : null,
         nGit ? h('a', {
           class: 'n-git', href: '#',
