@@ -1746,6 +1746,7 @@ async function gitDialog() {
 
   async function doCommit(push) {
     if (busy) return;
+    if (suggesting) { toast('Espere o Claude terminar a mensagem'); return; }
     const files = info.files.filter(f => selected.has(f.path));
     if (!files.length) { toast('Selecione pelo menos um arquivo', true); return; }
     if (!msg.value.trim()) { toast('Escreva a mensagem do commit', true); msg.focus(); return; }
@@ -1783,12 +1784,31 @@ async function gitDialog() {
     await reload(); setBusy(null);
   }
 
-  async function doSuggest(btn) {
+  // Botão e caixa da mensagem mostram que o Claude está gerando. Fica num estado
+  // (e não só no botão) porque qualquer draw() recria o botão.
+  let suggesting = false;
+  let suggestBtn = null;
+  const msgPlaceholder = msg.placeholder;
+  function paintSuggest() {
+    if (suggestBtn) {
+      suggestBtn.classList.toggle('thinking', suggesting);
+      suggestBtn.disabled = suggesting || busy || !(info.files || []).length;
+      setKids(suggestBtn, ...(suggesting ? [h('span', { class: 'spin' }), 'Claude escrevendo…'] : ['✨ Sugerir com Claude']));
+    }
+    msg.classList.toggle('thinking', suggesting);
+    msg.readOnly = suggesting;
+    msg.placeholder = suggesting ? 'Lendo o diff e escrevendo a mensagem…' : msgPlaceholder;
+  }
+
+  async function doSuggest() {
+    if (suggesting) return;
     const paths = info.files.filter(f => selected.has(f.path)).map(f => f.path);
     if (!paths.length) { toast('Selecione os arquivos primeiro', true); return; }
-    btn.disabled = true; btn.textContent = '✨ pensando…';
-    const r = await api.git.suggest(proj.path, { paths, claudeBin: binFor('claude') });
-    btn.disabled = false; btn.textContent = '✨ Sugerir com Claude';
+    suggesting = true; paintSuggest();
+    let r;
+    try { r = await api.git.suggest(proj.path, { paths, claudeBin: binFor('claude') }); }
+    catch (e) { r = { ok: false, log: String(e?.message || e) }; }
+    suggesting = false; paintSuggest();
     if (r.ok) { msg.value = r.message; gitDrafts[proj.id] = r.message; msg.focus(); }
     else toast('Não consegui gerar: ' + (r.log || '').slice(0, 200), true);
   }
@@ -1886,8 +1906,8 @@ async function gitDialog() {
     }
 
     // ---------- mensagem
-    const suggestBtn = h('button', { class: 'small ghost', disabled: busy || !files.length, title: 'Gera a mensagem a partir do diff usando o Claude Code (modelo Haiku)' }, '✨ Sugerir com Claude');
-    suggestBtn.onclick = () => doSuggest(suggestBtn);
+    suggestBtn = h('button', { class: 'small ghost suggest-btn', title: 'Gera a mensagem a partir do diff usando o Claude Code (modelo Haiku)', onclick: doSuggest });
+    paintSuggest();
     const msgBlock = files.length ? [
       h('div', { class: 'msg-row' }, h('label', null, 'Mensagem do commit'), suggestBtn),
       msg,

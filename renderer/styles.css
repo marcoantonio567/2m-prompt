@@ -282,6 +282,15 @@ button.run.on { background: rgba(87,184,132,.16); border-color: var(--st-pronto)
 .busy { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; }
 .spin { width: 13px; height: 13px; border: 2px solid var(--line-2); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.suggest-btn { display: inline-flex; align-items: center; gap: 7px; }
+.suggest-btn.thinking { color: var(--ai); border-color: rgba(184,146,245,.55); background: rgba(184,146,245,.1); opacity: 1; cursor: progress; }
+.suggest-btn .spin { width: 11px; height: 11px; border-top-color: var(--ai); }
+textarea.thinking {
+  color: var(--muted); cursor: progress; border-color: rgba(184,146,245,.55);
+  background: linear-gradient(100deg, transparent 30%, rgba(184,146,245,.13) 50%, transparent 70%) 0 0 / 250% 100%, #15141a;
+  animation: shimmer 1.4s linear infinite;
+}
+@keyframes shimmer { from { background-position: 125% 0, 0 0; } to { background-position: -125% 0, 0 0; } }
 
 .port-chips button.busy { text-decoration: line-through; color: var(--faint); border-color: var(--line); }
 .port-chips button.mine { color: var(--st-pronto); border-color: rgba(87,184,132,.5); }
