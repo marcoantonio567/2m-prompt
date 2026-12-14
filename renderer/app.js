@@ -134,10 +134,12 @@ function renderProjects() {
     const srv = djangoSessionOf(p.id);
     const act = projectActivity(p.id);
     // commit pendente: só avisa quando nenhum agente está mexendo (nem esperando você no meio da tarefa)
-    const nGit = act === 'busy' || act === 'wait' ? 0 : gitPending(p.id);
+    const working = act === 'busy' || act === 'wait' || act === 'agent';
+    const nGit = working ? 0 : gitPending(p.id);
     const ACT_CHIP = {
       busy: ['⟳ rodando', 'O Claude/Codex está trabalhando'],
       wait: ['● sua vez', 'O agente parou esperando você aprovar ou escolher algo'],
+      agent: ['⟳ rodando agente', 'O Claude parou de escrever, mas ainda tem agente(s) rodando em segundo plano'],
       done: ['✓ terminou', 'O agente terminou — abra o projeto para ver'],
     };
     const li = h('li', {
@@ -148,7 +150,7 @@ function renderProjects() {
     },
       h('div', { class: 'p-name' },
         p.self ? h('img', { class: 'self-icon', src: 'icon.png', alt: '' }) : null,
-        live && h('span', { class: 'live' + (act === 'busy' ? ' busy' : ''), title: act === 'busy' ? 'Rodando' : 'Sessão aberta' }), h('span', { class: 'p-title' }, p.name),
+        live && h('span', { class: 'live' + (act === 'busy' || act === 'agent' ? ' busy' : ''), title: act === 'busy' ? 'Rodando' : act === 'agent' ? 'Rodando agente' : 'Sessão aberta' }), h('span', { class: 'p-title' }, p.name),
         act ? h('span', { class: 'p-act ' + act, title: ACT_CHIP[act][1] }, ACT_CHIP[act][0]) : null,
         p.self ? h('span', { class: 'self-tag' }, 'este app') : p.pinned ? h('span', { class: 'pin', title: 'Fixado no topo' }, '📌') : null),
       h('div', { class: 'p-meta' },
@@ -156,10 +158,10 @@ function renderProjects() {
         nEspera ? h('span', { class: 'n-espera' }, `${nEspera} aguardando`) : null,
         nRascunho ? h('span', { class: 'n-rascunho' }, `${nRascunho} rascunho${nRascunho > 1 ? 's' : ''}`) : null,
         !nPronto && !nEspera && !nRascunho
-          ? (nUsado && (act === 'busy' || act === 'wait')
+          ? (nUsado && working
             // sem nada pendente, mas o agente ainda está no último prompt enviado
             ? h('span', { class: 'n-running', title: lastRunPrompt(ps) ? `Último prompt: ${lastRunPrompt(ps).title}` : '' },
-                act === 'busy' ? 'rodando o último' : 'no último (sua vez)')
+                act === 'wait' ? 'no último (sua vez)' : 'rodando o último')
             : h('span', { title: nUsado ? `${nUsado} já usado${nUsado > 1 ? 's' : ''}` : '' }, nUsado ? 'nenhum pendente' : 'sem prompts'))
           : null,
         nGit ? h('a', {
@@ -1087,9 +1089,9 @@ function renderTerminals() {
   if (proj) ui.activeByProject[proj.id] = active;
   if (clearSeenAttn()) { renderProjects(); updateWindowTitle(); }
 
-  const actTip = (s) => (s.busy ? ' — rodando…' : s.attn === 'wait' ? ' — precisa de você' : s.attn === 'done' ? ' — terminou' : '');
+  const actTip = (s) => (s.busy ? ' — rodando…' : s.attn === 'wait' ? ' — precisa de você' : s.bgAgents ? ` — rodando ${s.bgAgents} agente${s.bgAgents > 1 ? 's' : ''}…` : s.attn === 'done' ? ' — terminou' : '');
   $('#term-tabs').replaceChildren(...mine.map(s => h('div', {
-    class: `ttab ${s.kind}` + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead') + (s.busy ? ' busy' : s.attn ? ' attn-' + s.attn : ''),
+    class: `ttab ${s.kind}` + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead') + (s.busy ? ' busy' : s.attn === 'wait' ? ' attn-wait' : s.bgAgents ? ' agent' : s.attn ? ' attn-' + s.attn : ''),
     title: s.alive ? s.title + actTip(s) : s.title + ' (encerrada)',
     onclick: () => activateSession(s.id),
     onauxclick: (e) => { if (e.button === 1) closeSession(s.id); },
@@ -1162,7 +1164,7 @@ const exitMessage = (s, code) => (s.kind === 'django'
 api.pty.onExit((id, code) => {
   const s = sessions.get(id);
   if (!s) return;
-  s.alive = false; s.busy = false; s.attn = null;
+  s.alive = false; s.busy = false; s.attn = null; s.bgAgents = 0; s.agentGoneAt = 0;
   if (s.srvBar) renderSrvBar(s);
   s.term.write(exitMessage(s, code));
   renderTerminals(); renderProjects();
@@ -1177,6 +1179,14 @@ const isAgent = (s) => s.kind === 'claude' || s.kind === 'codex';
 const muteActivity = (s, ms) => { s.muteUntil = Date.now() + ms; };
 // textos que o Claude/Codex mostram quando param para pedir permissão ou uma escolha
 const ASKING_RE = /Do you want to|Would you like to|Allow command|Yes, proceed|Press enter to confirm|Enter to select|\(y\/n\)/i;
+// rodapé do Claude Code quando há agente em segundo plano: "← 1 agent · ↓ to manage"
+const BG_AGENT_RE = /←\s*(\d+)\s*agents?\b/i;
+function bgAgentCount(s) {
+  if (s.kind !== 'claude') return 0;
+  const lines = screenText(s).split('\n');
+  const m = BG_AGENT_RE.exec(lines.slice(-8).join('\n')); // só o rodapé
+  return m ? +m[1] : 0;
+}
 
 function trackActivity(s) {
   if (!isAgent(s) || !s.alive) return;
@@ -1185,7 +1195,7 @@ function trackActivity(s) {
   if (!s.actStart || t - (s.lastOut || 0) > ACT.gapMs) s.actStart = t; // começou um trecho novo de saída
   s.lastOut = t;
   if (!s.busy && t - s.actStart >= ACT.startMs) {
-    s.busy = true; s.busySince = s.actStart; s.attn = null;
+    s.busy = true; s.busySince = s.actStart; s.attn = null; s.agentGoneAt = 0;
     activityChanged();
   }
 }
@@ -1201,14 +1211,22 @@ const sessionVisible = (s) => document.hasFocus() && s.projectId === state.curre
 
 function finishActivity(s) {
   s.busy = false;
-  const dur = (s.lastOut || 0) - (s.busySince || 0);
+  const dur = (s.lastOut || 0) - (s.agentSince || s.busySince || 0); // conta o tempo dos agentes junto
+  const asking = ASKING_RE.test(screenText(s));
+  // parou de escrever, mas tem agente rodando em segundo plano: ainda não terminou
+  s.bgAgents = asking ? 0 : bgAgentCount(s);
+  if (s.bgAgents) {
+    s.agentGoneAt = 0; s.agentSince = s.agentSince || s.busySince;
+    activityChanged();
+    return;
+  }
   if (dur >= ACT.minTaskMs) {
-    const asking = ASKING_RE.test(screenText(s));
     if (!sessionVisible(s)) {
       s.attn = asking ? 'wait' : 'done';
       notifyActivity(s, asking, dur);
     }
   }
+  s.agentSince = 0;
   activityChanged();
   // o agente parou: vê se deixou arquivos para commitar
   const proj = state.projects.find(p => p.id === s.projectId);
@@ -1252,6 +1270,7 @@ function projectActivity(pid) {
   const mine = [...sessions.values()].filter(s => s.projectId === pid && s.alive && isAgent(s));
   if (mine.some(s => s.busy)) return 'busy';
   if (mine.some(s => s.attn === 'wait')) return 'wait';
+  if (mine.some(s => s.bgAgents)) return 'agent';
   if (mine.some(s => s.attn === 'done')) return 'done';
   return null;
 }
@@ -1264,14 +1283,27 @@ function activityChanged() {
 
 function updateWindowTitle() {
   const all = [...sessions.values()].filter(s => s.alive && isAgent(s));
-  const busy = all.filter(s => s.busy).length;
+  const busy = all.filter(s => s.busy || s.bgAgents).length;
   const attn = all.filter(s => s.attn).length;
   document.title = (busy ? `⟳${busy} ` : '') + (attn ? `✓${attn} ` : '') + '2M Prompt';
 }
 
 setInterval(() => {
   const t = Date.now();
-  for (const s of sessions.values()) if (s.busy && (!s.alive || t - (s.lastOut || 0) > ACT.quietMs)) finishActivity(s);
+  for (const s of sessions.values()) {
+    if (s.busy && (!s.alive || t - (s.lastOut || 0) > ACT.quietMs)) finishActivity(s);
+    else if (s.bgAgents && !s.busy) {
+      // o agente em segundo plano acabou: normalmente o Claude volta a escrever (vira "rodando");
+      // se ficar quieto, conta como terminou
+      const n = s.alive ? bgAgentCount(s) : 0;
+      if (n) { s.agentGoneAt = 0; if (n !== s.bgAgents) { s.bgAgents = n; activityChanged(); } }
+      else if (!s.agentGoneAt) s.agentGoneAt = t;
+      else if (t - s.agentGoneAt > ACT.quietMs) {
+        s.bgAgents = 0; s.agentGoneAt = 0;
+        finishActivity(s);
+      }
+    }
+  }
 }, 1000);
 window.addEventListener('focus', () => { if (clearSeenAttn()) activityChanged(); });
 
@@ -1600,7 +1632,7 @@ async function scanAllGit() {
   let changed = false;
   try {
     for (const p of state.projects) {
-      if (projectActivity(p.id) === 'busy') continue;
+      if (['busy', 'agent'].includes(projectActivity(p.id))) continue;
       if (await refreshProjectGit(p)) changed = true;
     }
   } finally { gitScanning = false; }

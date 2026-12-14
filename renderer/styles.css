@@ -428,3 +428,6 @@ button.run.self-run.pulse { color: #1a1410; background: linear-gradient(90deg, v
 .ttab.attn-wait .dot { background: var(--st-espera) !important; box-shadow: 0 0 6px var(--st-espera); }
 .ttab.attn-done .ttl::after { content: " ✓"; color: var(--st-pronto); }
 .ttab.attn-wait .ttl::after { content: " ●"; color: var(--st-espera); }
+.p-act.agent { color: var(--st-usado); background: rgba(111,146,216,.14); box-shadow: inset 0 0 0 1px rgba(111,146,216,.45); animation: pulse 2.2s ease-in-out infinite; }
+.ttab.agent .dot { background: var(--st-usado) !important; box-shadow: 0 0 6px var(--st-usado); animation: pulse 2.2s ease-in-out infinite; }
+.ttab.agent .ttl::after { content: " ⟳"; color: var(--st-usado); }
