@@ -1033,12 +1033,26 @@ function restartApp() {
   setTimeout(() => api.app.restart(), 350);
 }
 const CODE_NAMES = { 'main.js': 'processo principal', 'preload.js': 'ponte', 'pty-host.js': 'terminais', 'renderer/index.html': 'tela', 'renderer/app.js': 'tela', 'renderer/styles.css': 'visual' };
-let appUpdated = false;
+let appUpdated = false;   // aviso visível: o código mudou e o Claude já terminou a tarefa
+let codeFiles = [];       // arquivos do app que mudaram desde que ele abriu
+// o Claude/Codex ainda está mexendo no próprio app (rodando, agente, ou parado pedindo permissão)
+function selfWorking() {
+  const self = state.projects.find(p => p.self);
+  if (!self) return false;
+  return [...sessions.values()].some(s => s.projectId === self.id && s.alive && isAgent(s) &&
+    (s.busy || s.bgAgents || s.attn === 'wait' || ASKING_RE.test(screenText(s))));
+}
 function showUpdateBar(files) {
-  appUpdated = !!files?.length;
+  codeFiles = files || [];
+  refreshUpdateBar();
   renderProjects(); renderTerminals();
+}
+// só avisa "pode reiniciar" quando a tarefa terminou; no meio dela o código ainda está mudando
+function refreshUpdateBar() {
+  const files = codeFiles;
+  appUpdated = !!files.length && !selfWorking();
   const bar = $('#update-bar');
-  if (!files?.length) { bar.classList.add('hidden'); return; }
+  if (!appUpdated) { bar.classList.add('hidden'); return; }
   const parts = [...new Set(files.map(f => CODE_NAMES[f] || f))].join(', ');
   setKids(bar,
     h('div', { class: 'upd-title' }, '⟳ O 2M Prompt foi atualizado'),
@@ -1278,7 +1292,7 @@ function projectActivity(pid) {
 let actRender = 0;
 function activityChanged() {
   cancelAnimationFrame(actRender);
-  actRender = requestAnimationFrame(() => { renderProjects(); renderTerminals(); updateWindowTitle(); });
+  actRender = requestAnimationFrame(() => { refreshUpdateBar(); renderProjects(); renderTerminals(); updateWindowTitle(); });
 }
 
 function updateWindowTitle() {
