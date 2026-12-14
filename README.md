@@ -47,7 +47,7 @@ O 2M Prompt organiza isso **por projeto (pasta de código)**: cada prompt tem um
 | | |
 |---|---|
 | 🗂️ **Prompts por projeto** | Status *Pronto · Aguardando · Rascunho · Usado*, notas, busca, arrastar para ordenar |
-| ▶️ **Usar com um clique** | Manda para uma sessão aberta, abre uma nova no app ou no Windows Terminal, ou só copia |
+| ▶️ **Usar com um clique** | Manda para uma sessão aberta, abre uma nova no app (ou no lugar da atual), ou só copia |
 | 🖥️ **Terminais integrados** | Claude, Codex, PowerShell e SSH em abas (xterm.js + node-pty) |
 | 🔔 **Aviso de “terminou”** | Cada projeto mostra *⟳ rodando*, *✓ terminou* ou *● sua vez*; notificação do Windows e ícone piscando na barra de tarefas |
 | ✨ **Prompts escritos pela IA** | Gerador no app + servidor **MCP** próprio: o agente salva prompts direto na sua fila |
@@ -92,7 +92,7 @@ Os caminhos do `claude` e do `codex` são detectados sozinhos. Se não estiverem
 **▶ Usar** abre um diálogo em que você pode ajustar o texto só para aquela execução e escolher onde rodar:
 - enviar para uma sessão **já aberta** (o prompt é colado e enviado na conversa em andamento)
 - abrir uma **nova sessão** no terminal integrado, já com o prompt
-- abrir no **Windows Terminal**
+- abrir uma **nova sessão no lugar de uma aberta** (fecha a sessão antiga e começa uma limpa com o prompt)
 - só copiar
 
 **Shift + clique em ▶ Usar** manda direto para a sessão ativa, sem abrir o diálogo.

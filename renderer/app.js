@@ -562,8 +562,8 @@ function runPrompt(p) {
     h('div', null, h('div', { class: 'd-title' }, title), sub ? h('div', { class: 'd-sub' }, sub) : null));
   const drawDest = () => destList.replaceChildren(
     ...live.map(s => destItem(`s:${s.id}`, `Enviar para a sessão aberta: ${s.title}`, `${AGENTS[s.kind]} — o prompt é colado e enviado na conversa que já está rodando`)),
+    ...live.map(s => destItem(`r:${s.id}`, `Nova sessão do ${AGENTS[agent]} no lugar de: ${s.title}`, 'Fecha essa sessão (encerra o que está rodando nela) e abre outra, limpa, já com este prompt')),
     destItem('new', `Nova sessão do ${AGENTS[agent]} aqui no app`, `Abre uma aba de terminal na pasta do projeto já com este prompt`),
-    destItem('ext', `Nova sessão do ${AGENTS[agent]} no Windows Terminal`, 'Abre numa janela/aba separada do Windows Terminal'),
     destItem('copy', 'Só copiar o texto', 'Para colar onde você quiser'),
   );
   drawAgent(); drawDest();
@@ -587,17 +587,17 @@ function runPrompt(p) {
         activateSession(s.id);
       } else if (dest === 'new') {
         await openSession({ project: proj, kind: agent, prompt: body, title: p.title });
-      } else if (dest === 'ext') {
-        const bin = binFor(agent);
-        await api.runExternal({ cwd: proj.path, bin, args: orderArgs(agent, [...(await mcpArgsFor(agent)), ...projectArgs(proj, agent)], safePromptArg(body)), title: `${AGENTS[agent]} · ${p.title}` });
-        toast('Aberto no Windows Terminal');
+      } else if (dest.startsWith('r:')) {
+        const old = sessions.get(Number(dest.slice(2)));
+        if (old) await closeSession(old.id, true);
+        await openSession({ project: proj, kind: agent, prompt: body, title: p.title });
       } else {
         await api.clipboardWrite(body);
         toast('Texto copiado');
       }
       if (dest !== 'copy') {
         p.runs = p.runs || [];
-        p.runs.push({ at: now(), agent: usedAgent, dest: dest.startsWith('s:') ? 'sessao' : dest });
+        p.runs.push({ at: now(), agent: usedAgent, dest: dest.startsWith('s:') ? 'sessao' : dest.startsWith('r:') ? 'new' : dest });
       }
       if (markUsed.checked) p.status = 'usado';
       if (saveEdits.checked && body !== p.body) p.body = body;
