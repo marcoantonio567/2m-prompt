@@ -239,6 +239,45 @@ function watchCode() {
 }
 ipcMain.handle('app:codeStatus', () => changedCode());
 ipcMain.handle('app:selfInfo', () => ({ path: __dirname }));
+
+// Agentes do Claude Code rodando em segundo plano, pelo histórico em ~/.claude/projects/<pasta>/.
+// Cada subagente tem subagents/agent-<id>.meta.json, que ganha "finished": true quando ele acaba.
+// detect: descobre a conversa pelo histórico gravado por último (a sessão acabou de parar de escrever);
+// senão usa a conversa já conhecida (sid).
+const STALE_AGENT_MS = 30 * 60 * 1000; // sem escrever nada há tanto tempo: agente órfão (sessão fechada no meio)
+ipcMain.handle('claude:bgAgents', (_e, cwd, sid, detect) => {
+  const dir = path.join(os.homedir(), '.claude', 'projects', String(cwd || '').replace(/[^a-zA-Z0-9]/g, '-'));
+  const now = Date.now();
+  try {
+    if (detect || !sid) {
+      let best = null, bt = 0;
+      for (const f of fs.readdirSync(dir)) {
+        if (!f.endsWith('.jsonl')) continue;
+        const t = fs.statSync(path.join(dir, f)).mtimeMs;
+        if (t > bt) { bt = t; best = f.slice(0, -6); }
+      }
+      if (best && (!sid || now - bt < 20000)) sid = best;
+    }
+  } catch { return { sid: sid || null, running: [] }; }
+  if (!sid) return { sid: null, running: [] };
+  const running = [];
+  const sub = path.join(dir, sid, 'subagents');
+  let files = [];
+  try { files = fs.readdirSync(sub); } catch {}
+  for (const f of files) {
+    const m = /^agent-(.+)\.meta\.json$/.exec(f);
+    if (!m) continue;
+    try {
+      const meta = JSON.parse(fs.readFileSync(path.join(sub, f), 'utf8'));
+      if (meta.finished === true) continue;
+      let t = 0;
+      for (const x of [f, `agent-${m[1]}.jsonl`]) { try { t = Math.max(t, fs.statSync(path.join(sub, x)).mtimeMs); } catch {} }
+      if (now - t > STALE_AGENT_MS) continue;
+      running.push({ id: m[1], description: meta.description || '' });
+    } catch {}
+  }
+  return { sid, running };
+});
 // uma sessão terminou: pisca o ícone na barra de tarefas (se a janela não estiver em foco)
 ipcMain.on('app:attention', () => { if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(true); });
 ipcMain.on('app:show', () => {

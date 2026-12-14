@@ -65,6 +65,7 @@ contextBridge.exposeInMainWorld('api', {
     onCodeChanged: (cb) => ipcRenderer.on('app:codeChanged', (_e, files) => cb(files)),
     attention: () => ipcRenderer.send('app:attention'),
     show: () => ipcRenderer.send('app:show'),
+    bgAgents: (cwd, sid, detect) => ipcRenderer.invoke('claude:bgAgents', cwd, sid, detect),
   },
 
   pty: {

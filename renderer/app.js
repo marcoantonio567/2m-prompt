@@ -1103,7 +1103,7 @@ function renderTerminals() {
   if (proj) ui.activeByProject[proj.id] = active;
   if (clearSeenAttn()) { renderProjects(); updateWindowTitle(); }
 
-  const actTip = (s) => (s.busy ? ' — rodando…' : s.attn === 'wait' ? ' — precisa de você' : s.bgAgents ? ` — rodando ${s.bgAgents} agente${s.bgAgents > 1 ? 's' : ''}…` : s.attn === 'done' ? ' — terminou' : '');
+  const actTip = (s) => (s.busy ? ' — rodando…' : s.attn === 'wait' ? ' — precisa de você' : s.bgAgents ? ` — rodando ${s.bgAgents} agente${s.bgAgents > 1 ? 's' : ''}${s.bgAgentNames?.length ? ': ' + s.bgAgentNames.join(', ') : ''}…` : s.attn === 'done' ? ' — terminou' : '');
   $('#term-tabs').replaceChildren(...mine.map(s => h('div', {
     class: `ttab ${s.kind}` + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead') + (s.busy ? ' busy' : s.attn === 'wait' ? ' attn-wait' : s.bgAgents ? ' agent' : s.attn ? ' attn-' + s.attn : ''),
     title: s.alive ? s.title + actTip(s) : s.title + ' (encerrada)',
@@ -1193,13 +1193,17 @@ const isAgent = (s) => s.kind === 'claude' || s.kind === 'codex';
 const muteActivity = (s, ms) => { s.muteUntil = Date.now() + ms; };
 // textos que o Claude/Codex mostram quando param para pedir permissão ou uma escolha
 const ASKING_RE = /Do you want to|Would you like to|Allow command|Yes, proceed|Press enter to confirm|Enter to select|\(y\/n\)/i;
-// rodapé do Claude Code quando há agente em segundo plano: "← 1 agent · ↓ to manage"
-const BG_AGENT_RE = /←\s*(\d+)\s*agents?\b/i;
-function bgAgentCount(s) {
-  if (s.kind !== 'claude') return 0;
-  const lines = screenText(s).split('\n');
-  const m = BG_AGENT_RE.exec(lines.slice(-8).join('\n')); // só o rodapé
-  return m ? +m[1] : 0;
+// Agentes em segundo plano: o rodapé "← 1 agent" do Claude não serve (aparece mesmo sem agente rodando).
+// Quem sabe é o histórico da conversa (~/.claude/projects): ver claude:bgAgents no main.js.
+async function bgAgentsOf(s, detect) {
+  if (s.kind !== 'claude') return [];
+  const proj = state.projects.find(p => p.id === s.projectId);
+  if (!proj) return [];
+  try {
+    const r = await api.app.bgAgents(proj.path, s.claudeSid || null, detect);
+    if (r?.sid) s.claudeSid = r.sid;
+    return r?.running || [];
+  } catch { return []; }
 }
 
 function trackActivity(s) {
@@ -1225,15 +1229,25 @@ const sessionVisible = (s) => document.hasFocus() && s.projectId === state.curre
 
 function finishActivity(s) {
   s.busy = false;
-  const dur = (s.lastOut || 0) - (s.agentSince || s.busySince || 0); // conta o tempo dos agentes junto
   const asking = ASKING_RE.test(screenText(s));
-  // parou de escrever, mas tem agente rodando em segundo plano: ainda não terminou
-  s.bgAgents = asking ? 0 : bgAgentCount(s);
-  if (s.bgAgents) {
-    s.agentGoneAt = 0; s.agentSince = s.agentSince || s.busySince;
-    activityChanged();
-    return;
-  }
+  if (asking || s.kind !== 'claude') { settleActivity(s, asking); return; }
+  // parou de escrever: vê no histórico se ainda tem agente rodando em segundo plano
+  s.checkingAgents = true;
+  bgAgentsOf(s, true).then(list => {
+    s.checkingAgents = false;
+    if (s.busy || !s.alive) return; // voltou a trabalhar enquanto olhava
+    if (list.length) {
+      s.bgAgents = list.length; s.bgAgentNames = list.map(a => a.description).filter(Boolean);
+      s.agentGoneAt = 0; s.agentSince = s.agentSince || s.busySince;
+      activityChanged();
+    } else settleActivity(s, false);
+  });
+}
+
+// terminou de verdade (ou parou pedindo algo): avisa
+function settleActivity(s, asking) {
+  s.bgAgents = 0; s.bgAgentNames = null; s.agentGoneAt = 0;
+  const dur = (s.lastOut || 0) - (s.agentSince || s.busySince || 0); // conta o tempo dos agentes junto
   if (dur >= ACT.minTaskMs) {
     if (!sessionVisible(s)) {
       s.attn = asking ? 'wait' : 'done';
@@ -1306,16 +1320,18 @@ setInterval(() => {
   const t = Date.now();
   for (const s of sessions.values()) {
     if (s.busy && (!s.alive || t - (s.lastOut || 0) > ACT.quietMs)) finishActivity(s);
-    else if (s.bgAgents && !s.busy) {
-      // o agente em segundo plano acabou: normalmente o Claude volta a escrever (vira "rodando");
-      // se ficar quieto, conta como terminou
-      const n = s.alive ? bgAgentCount(s) : 0;
-      if (n) { s.agentGoneAt = 0; if (n !== s.bgAgents) { s.bgAgents = n; activityChanged(); } }
-      else if (!s.agentGoneAt) s.agentGoneAt = t;
-      else if (t - s.agentGoneAt > ACT.quietMs) {
-        s.bgAgents = 0; s.agentGoneAt = 0;
-        finishActivity(s);
-      }
+    else if (s.bgAgents && !s.busy && !s.checkingAgents) {
+      if (!s.alive) { settleActivity(s, false); continue; }
+      // agente acabou: normalmente o Claude volta a escrever (vira "rodando"); se ficar quieto, terminou
+      if (s.agentGoneAt) { if (t - s.agentGoneAt > ACT.quietMs) settleActivity(s, false); continue; }
+      if (t - (s.agentPolled || 0) < 3000) continue;
+      s.agentPolled = t; s.checkingAgents = true;
+      bgAgentsOf(s, false).then(list => {
+        s.checkingAgents = false;
+        if (s.busy || !s.bgAgents) return;
+        if (!list.length) { s.agentGoneAt = Date.now(); return; }
+        if (list.length !== s.bgAgents) { s.bgAgents = list.length; s.bgAgentNames = list.map(a => a.description).filter(Boolean); activityChanged(); }
+      });
     }
   }
 }, 1000);
