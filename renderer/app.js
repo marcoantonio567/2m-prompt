@@ -438,11 +438,20 @@ function promptLabel(text, ta, proj) {
       h('button', { class: 'small ghost', type: 'button', onclick: pick('folder') }, '📁 Pasta')));
 }
 
+// Título automático "Alteração #N" para prompt salvo sem título. A contagem é
+// por projeto e só cresce (fica em proj.altSeq), então excluir um prompt não
+// faz o número se repetir.
+const ALT_RE = /^Altera[çc][ãa]o #(\d+)$/i;
+function nextAltNumber(proj) {
+  const used = projectPrompts(proj.id).map(x => +(ALT_RE.exec(x.title || '')?.[1] || 0));
+  return Math.max(proj.altSeq || 0, ...used) + 1;
+}
+
 function editPrompt(p) {
   const proj = currentProject();
   const isNew = !p;
   const draft = p ? { ...p } : { title: '', body: '', note: '', status: 'pronto', agent: '' };
-  const title = h('input', { type: 'text', value: draft.title, placeholder: 'Ex.: Criar testes do módulo de login' });
+  const title = h('input', { type: 'text', value: draft.title, placeholder: `Vazio = Alteração #${nextAltNumber(proj)}` });
   const body = h('textarea', { class: 'mono', rows: 12, value: draft.body, placeholder: 'O prompt que será enviado ao Claude / Codex…' });
   const note = h('textarea', { rows: 2, value: draft.note || '', placeholder: 'Ex.: só rodar depois de migrar o banco para Postgres / depois do PR #12' });
   const status = statusPicker(draft.status);
@@ -461,7 +470,8 @@ function editPrompt(p) {
   const dirty = () => title.value !== draft.title || body.value !== draft.body || note.value !== (draft.note || '') || status.value !== draft.status || agent.value !== (draft.agent || '');
   const doSave = () => {
     if (!body.value.trim()) { toast('O prompt está vazio', true); body.focus(); return; }
-    const t = title.value.trim() || body.value.trim().split('\n')[0].slice(0, 70);
+    let t = title.value.trim();
+    if (!t) { const n = nextAltNumber(proj); proj.altSeq = n; t = `Alteração #${n}`; }
     if (isNew) {
       const ps = projectPrompts(proj.id);
       state.prompts.push({
