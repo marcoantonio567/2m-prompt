@@ -65,6 +65,9 @@ label.check { display: flex; align-items: center; gap: 8px; color: var(--text); 
 #project-list li { padding: 8px 10px; border-radius: 6px; cursor: pointer; margin-bottom: 2px; position: relative; }
 #project-list li:hover { background: var(--panel-2); }
 #project-list li.active { background: #262b33; }
+#project-list li.dragging { opacity: .4; }
+#project-list li.drop-before { box-shadow: 0 -2px 0 var(--accent); }
+#project-list li.drop-after { box-shadow: 0 2px 0 var(--accent); }
 #project-list li.active::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--accent); }
 .p-name { font-weight: 600; display: flex; align-items: center; gap: 6px; }
 .p-name .live { width: 7px; height: 7px; border-radius: 50%; background: var(--st-pronto); box-shadow: 0 0 6px var(--st-pronto); flex-shrink: 0; }

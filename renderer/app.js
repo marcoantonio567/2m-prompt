@@ -104,8 +104,7 @@ const projectArgs = (project, agent) => parseArgs(project.args?.[agent] || '');
 const projType = (p) => (p.self ? 'node' : p.type || 'django');
 // fixados primeiro (este app no topo); o resto na ordem de sempre
 function orderedProjects() {
-  const rank = (p) => (p.self ? 0 : p.pinned ? 1 : 2);
-  return state.projects.map((p, i) => [p, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
+  return state.projects.map((p, i) => [p, i]).sort((a, b) => projRank(a[0]) - projRank(b[0]) || a[1] - b[1]).map(x => x[0]);
 }
 
 // o prompt enviado mais recentemente (pela data da última execução)
@@ -118,7 +117,13 @@ function lastRunPrompt(ps) {
   return best;
 }
 
+// arrastar projetos: enquanto arrasta, não redesenha a lista (a atividade dos agentes redesenha o tempo todo)
+let projDrag = null, projRenderPending = false;
+const projRank = (p) => (p.self ? 0 : p.pinned ? 1 : 2);
+
 function renderProjects() {
+  if (projDrag) { projRenderPending = true; return; }
+  projRenderPending = false;
   const ul = $('#project-list');
   ul.replaceChildren();
   const list = orderedProjects();
@@ -173,7 +178,53 @@ function renderProjects() {
         p.self && appUpdated ? h('span', { class: 'n-update', title: 'O código mudou: clique em ↻ Aplicar mudanças' }, '⟳ atualizado') : null,
       ),
     );
+    projectDnD(li, p);
     ul.append(li);
+  });
+}
+
+// arrastar para reordenar (só dentro do mesmo grupo: fixados com fixados, o resto com o resto)
+function projectDnD(li, p) {
+  if (p.self) return; // "este app" fica sempre no topo
+  li.draggable = true;
+  li.addEventListener('dragstart', (e) => {
+    projDrag = p.id;
+    li.classList.add('dragging');
+    e.dataTransfer.setData('text/x-project', p.id);
+    e.dataTransfer.effectAllowed = 'move';
+  });
+  li.addEventListener('dragend', () => {
+    li.classList.remove('dragging');
+    projDrag = null;
+    if (projRenderPending) renderProjects();
+  });
+  const sameGroup = () => {
+    const d = state.projects.find(x => x.id === projDrag);
+    return d && d.id !== p.id && projRank(d) === projRank(p);
+  };
+  li.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer.types.includes('text/x-project') || !sameGroup()) return;
+    e.preventDefault();
+    const r = li.getBoundingClientRect();
+    const after = e.clientY > r.top + r.height / 2;
+    li.classList.toggle('drop-after', after);
+    li.classList.toggle('drop-before', !after);
+  });
+  li.addEventListener('dragleave', () => li.classList.remove('drop-after', 'drop-before'));
+  li.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const after = li.classList.contains('drop-after');
+    li.classList.remove('drop-after', 'drop-before');
+    const dragId = e.dataTransfer.getData('text/x-project');
+    if (!dragId || dragId === p.id || !sameGroup()) return;
+    const from = state.projects.findIndex(x => x.id === dragId);
+    const [moved] = state.projects.splice(from, 1);
+    let to = state.projects.findIndex(x => x.id === p.id);
+    if (after) to++;
+    state.projects.splice(to, 0, moved);
+    projDrag = null; // o dragend vem depois; já libera o redesenho
+    save();
+    renderProjects();
   });
 }
 
