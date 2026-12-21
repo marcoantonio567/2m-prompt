@@ -32,6 +32,7 @@ sem sair do app. Terminais integrados, Runserver do Django, Git, acessos de VPS 
 - [Acessos (VPS e logins)](#-acessos-vps-e-logins-do-sistema)
 - [O próprio 2M Prompt como projeto](#o-próprio-2m-prompt-como-projeto)
 - [Reiniciar sem parar as sessões](#-reiniciar-sem-parar-as-sessões)
+- [Assistente do computador (voz)](#-assistente-do-computador-voz)
 - [Atalhos](#atalhos)
 - [Dados e privacidade](#dados-e-privacidade)
 - [Arquitetura](#arquitetura)
@@ -66,8 +67,12 @@ Git, Python e Windows Terminal são opcionais (cada recurso aparece se a ferrame
 git clone https://github.com/marcoantonio567/2m-prompt.git
 cd 2m-prompt
 npm install
-npm start
+npm run instalar
 ```
+
+O `npm run instalar` cria o atalho **2M Prompt** no Menu Iniciar e na Área de Trabalho: daí em diante é só abrir pelo ícone, sem terminal.
+O atalho usa esta pasta, então não a apague. Se mudar a pasta de lugar, rode `npm run instalar` de novo.
+Para tirar os atalhos: `npm run desinstalar`. Para abrir pelo terminal: `npm start`.
 
 > O `node-pty` usado é o `@lydell/node-pty`, que já vem com binários prontos para Windows: não precisa de Visual Studio / build tools.
 
@@ -231,6 +236,22 @@ Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 
 - A única parte que não troca com o app aberto é o próprio `pty-host.js`. Ele é atualizado na próxima vez que não houver nenhuma sessão aberta.
   O `mcp-server.js` já vale na próxima sessão do Claude/Codex, sem reiniciar.
 
+## 🎙 Assistente do computador (voz)
+Um **botão flutuante** fica por cima de qualquer programa. Clique nele, depois em **Iniciar sessão**, e fale o que quer fazer no computador.
+O assistente (Claude Code) vê a tela, usa mouse e teclado e também os conectores da sua conta do Claude (Gmail, Drive etc.).
+- **Só funciona em sessão**: antes de iniciar, nada ouve nem captura. A borda do botão indica o estado (verde = ativa, amarela = controlando) e o **■** encerra.
+  A sessão também acaba depois de 10 minutos sem uso.
+- **Mensagens na tela**: com o painel recolhido, o que o assistente tem a dizer aparece ao lado do botão, por cima dos programas e sem tirar o foco deles.
+  A mensagem some sozinha depois do tempo de leitura (com o mouse em cima, espera) ou no **×**. Perguntas ficam até você responder ou dispensar. A conversa completa continua no painel.
+- **Parar**: diga “pare”, clique em **Interromper**, mexa no mouse ou aperte **Ctrl+Alt+P** (encerra tudo).
+- **Confirmação**: enviar, comprar, excluir, instalar, rodar comandos, alterar arquivos e afins esperam o seu clique em **Permitir uma vez**. Por voz só dá para recusar.
+- **Voz**: a fala vira texto no próprio computador, sem internet e sem depender do ditado do Windows. No primeiro uso o app baixa o modelo (cerca de 670 MB, em `%APPDATA%\2M Prompt\assistente-voz`).
+  Com o microfone ligado, ele usa por volta de 1 GB de memória. O texto sai 1 a 3 segundos depois que você para de falar; para interromper, “pare agora” é mais certeiro que só “pare”.
+  Se o reconhecimento local não abrir, o app avisa e usa o do Windows (*Privacidade → Fala → Reconhecimento de fala online*), que envia o áudio à Microsoft.
+- **Privacidade**: durante a sessão, capturas da tela vão para o Claude e o áudio do microfone fica no computador (salvo na reserva do Windows, acima). O painel e as mensagens não aparecem nas capturas.
+- **Limites**: janelas abertas como administrador e a tela do UAC não podem ser controladas. A confirmação se baseia no nome do botão e no aviso da própria IA: acompanhe tarefas delicadas.
+- Botão direito no botão: abrir o 2M Prompt, ocultar ou sair. O modelo e a exibição ficam em ⚙ Configurações.
+
 ## Atalhos
 | Tecla | Ação |
 |---|---|
@@ -241,10 +262,12 @@ Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 
 | Ctrl+V com um print copiado | no prompt ou no terminal: salva a imagem em `%APPDATA%\2M Prompt\imagens` e cola o caminho, que o Claude/Codex anexam |
 | Ctrl+Shift+R | reiniciar o app (as sessões continuam) |
 | Shift+Enter (Claude) | nova linha |
+| Ctrl+Alt+P | encerrar a sessão do assistente (funciona em qualquer programa) |
 | F12 | DevTools |
 
 ## Dados e privacidade
 - Tudo fica **local**, em `%APPDATA%\2M Prompt\2m-prompt-data.json` (com `.bak` da versão anterior). Não há servidor nem conta.
+  A exceção é o [assistente](#-assistente-do-computador-voz), que envia capturas da tela e os seus pedidos ao Claude enquanto a sessão está ativa.
 - Em ⚙ Configurações dá para exportar/importar um backup.
 - Senhas: criptografadas com DPAPI (veja [Acessos](#-acessos-vps-e-logins-do-sistema)).
 - Para testar com outra pasta de dados (por exemplo, dados de demonstração), defina `PD_DATA_DIR` antes de abrir:
@@ -276,5 +299,7 @@ Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 
 | `preload.js` | Ponte segura (`contextIsolation` + `sandbox`) entre a interface e o processo principal |
 | `pty-host.js` | Segura os terminais num processo separado (sobrevive ao reiniciar o app) |
 | `mcp-server.js` | Servidor MCP (`listar_projetos`, `listar_prompts`, `adicionar_prompts`) usado pelo Claude Code / Codex |
+| `assistant/` | Assistente do computador: janela flutuante, mensagens na tela (`messages.js`), reconhecimento de voz local (`speech-local.js`, com [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) e o modelo [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) da NVIDIA, CC BY 4.0), sessão do Claude, regras de confirmação (`gate.js`) e auxiliar do Windows (`helper.cs`, compilado no primeiro uso com o `csc.exe` do Windows) |
+| `test/` | Testes do assistente (`npm test`) |
 | `launcher.js` | Repassa o prompt intacto quando abre no Windows Terminal |
 | `renderer/` | Interface (HTML/CSS/JS + xterm.js) |

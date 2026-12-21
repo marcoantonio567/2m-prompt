@@ -7,6 +7,7 @@ const os = require('os');
 const net = require('net');
 const { spawn, execFile, execFileSync } = require('child_process');
 const crypto = require('crypto');
+const assistant = require('./assistant');
 
 let win = null;
 if (process.env.PD_DATA_DIR) app.setPath('userData', process.env.PD_DATA_DIR);
@@ -222,7 +223,9 @@ ipcMain.on('pty:kill', (_e, id) => { liveIds.delete(id); hostSend('kill', { id }
 
 // ---------------------------------------------------------------- reiniciar / atualização do código do app
 // arquivos que só valem depois de reiniciar o app (mcp-server.js e launcher.js já valem na próxima sessão)
-const CODE_FILES = ['main.js', 'preload.js', 'pty-host.js', 'renderer/index.html', 'renderer/app.js', 'renderer/styles.css'];
+const CODE_FILES = ['main.js', 'preload.js', 'pty-host.js', 'renderer/index.html', 'renderer/app.js', 'renderer/styles.css',
+  ...['index.js', 'session.js', 'gate.js', 'helper.js', 'helper.cs', 'preload.js', 'index.html', 'ui.js', 'ui.css',
+    'messages.js', 'messages.html', 'messages-ui.js', 'messages.css', 'speech-local.js'].map(f => 'assistant/' + f)];
 const codeHashes = {};
 for (const f of CODE_FILES) codeHashes[f] = fileHash(path.join(__dirname, f));
 const changedCode = () => CODE_FILES.filter(f => fileHash(path.join(__dirname, f)) !== codeHashes[f]);
@@ -301,11 +304,13 @@ ipcMain.handle('project:detectType', (_e, dir) => {
 });
 
 let restarting = false;
-ipcMain.handle('app:restart', () => {
+function restartApp() {
   restarting = true;
+  assistant.dispose(); // app.exit() não avisa ninguém: encerra o microfone e o controle do computador antes
   app.relaunch();
   app.exit(0); // sai sem o aviso de fechar: os terminais continuam no pty-host
-});
+}
+ipcMain.handle('app:restart', restartApp);
 
 // ---------------------------------------------------------------- janela externa (Windows Terminal)
 // Escreve o comando num arquivo JSON e usa um launcher em Node para chamar o CLI
@@ -881,7 +886,7 @@ function createWindow() {
   win.webContents.on('before-input-event', (_e, input) => {
     if (input.type === 'keyDown' && input.key === 'F12') win.webContents.toggleDevTools();
     // Ctrl+Shift+R: reinicia o app inteiro (as sessões continuam rodando)
-    if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'r' && input.shift) { restarting = true; app.relaunch(); app.exit(0); }
+    if (input.type === 'keyDown' && input.control && input.key.toLowerCase() === 'r' && input.shift) restartApp();
   });
 
   // ao fechar com sessões rodando: deixar em segundo plano ou encerrar
@@ -895,16 +900,44 @@ function createWindow() {
       detail: 'Em segundo plano elas continuam trabalhando e voltam para as abas quando você abrir o 2M Prompt de novo.',
       noLink: true,
     });
-    if (r === 2) return;
+    if (r === 2) { quitAfterClose = false; return; }
     killOnQuit = r === 1;
     allowClose = true; win.close();
   });
+  // com o botão flutuante ligado, fechar esta janela não fecha o app: encerra as sessões aqui, se foi o pedido
+  win.on('closed', () => {
+    win = null;
+    if (quitAfterClose) return assistant.dispose(); // sem janelas: cai no window-all-closed
+    if (killOnQuit && assistant.visible()) { killOnQuit = false; liveIds.clear(); hostReq('shutdown').catch(() => {}); }
+  });
+}
+let quitAfterClose = false;
+function showMain() {
+  if (!win || win.isDestroyed()) return createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
 }
 
 app.setAppUserModelId('br.local.2mprompt');
+// uma janela só: duas instâncias gravariam por cima do mesmo arquivo de dados.
+// Abrir o atalho de novo traz a janela que já existe para a frente.
+const firstInstance = app.requestSingleInstanceLock();
+if (!firstInstance) app.quit();
+app.on('second-instance', showMain);
 app.whenReady().then(() => {
+  if (!firstInstance) return;
   migrateOldData();
-  watchInbox(); watchCode(); detectBins(); createWindow(); });
+  watchInbox(); watchCode(); detectBins(); createWindow();
+  assistant.init({
+    cleanEnv,
+    claudeBin: () => (loadState()?.settings?.claudePath || '').trim() || detected.claude,
+    showMain,
+    hasMain: () => !!win && !win.isDestroyed(),
+    closeMain: () => { quitAfterClose = true; win.close(); },
+    isMain: (wc) => !!win && !win.isDestroyed() && wc === win.webContents,
+  });
+});
+app.on('will-quit', () => assistant.dispose());
 let killOnQuit = false;
 app.on('window-all-closed', async () => {
   if (killOnQuit && host) { try { await Promise.race([hostReq('shutdown'), sleep(1500)]); } catch {} }

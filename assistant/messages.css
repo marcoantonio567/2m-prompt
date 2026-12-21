@@ -1,0 +1,17 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; overflow: hidden; background: transparent; user-select: none; }
+/* a janela fica do tamanho desta lista: não sobra área invisível tapando os programas */
+#list { position: absolute; top: 0; left: 0; width: max-content; display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.msg {
+  display: grid; grid-template-columns: 1fr auto; gap: 0 4px; max-width: 320px; padding: 8px 6px 8px 12px;
+  color: #eef0f3; background: #181b20; border: 1px solid #565e6b; border-radius: 10px;
+  font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", sans-serif;
+}
+.msg.aviso { border-color: #e3b350; }
+.msg.erro { border-color: #e06363; }
+.text { margin: 2px 0; overflow-wrap: anywhere; white-space: pre-line; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; }
+button { font: inherit; color: #b4bac3; background: none; border: 0; border-radius: 6px; cursor: pointer; }
+button:hover { color: #fff; background: #333a45; }
+.close { width: 26px; height: 26px; padding: 0; font-size: 18px; line-height: 1; }
+.more { grid-column: 1; justify-self: start; margin: 4px 0 0 -8px; padding: 2px 8px; color: #f0a37a; }
