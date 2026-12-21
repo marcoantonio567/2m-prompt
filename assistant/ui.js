@@ -2,7 +2,7 @@ const $ = (id) => document.getElementById(id);
 const act = (name, ...args) => window.assistant.do(name, ...args);
 const LABEL = { parada: 'Assistente parado', iniciando: 'Iniciando…', pronta: 'Sessão ativa', trabalhando: 'Controlando o computador' };
 
-let state = 'parada', mic = false, micNote = '', hearing = false, speak = true, approval = null;
+let state = 'parada', stopping = false, interruptedAt = 0, mic = false, micNote = '', hearing = false, speak = true, approval = null;
 
 // ------------------------------------------------------------ registro
 function add(kind, text) {
@@ -53,7 +53,9 @@ function render() {
   document.body.classList.toggle('mic', mic);
   $('btn-mic').classList.toggle('on', mic);
   $('btn-mic').setAttribute('aria-pressed', mic);
-  $('btn-int').disabled = state !== 'trabalhando';
+  $('btn-int').disabled = state !== 'trabalhando' || stopping;
+  $('mini-int').disabled = stopping;
+  $('btn-int').textContent = $('mini-int').textContent = stopping ? 'Parando…' : '■ Interromper';
   $('btn-speak').classList.toggle('off', !speak);
   $('btn-speak').setAttribute('aria-pressed', speak);
   $('orb').title = `${$('status').textContent} (arraste para mover)`;
@@ -73,7 +75,7 @@ function showApproval(a) {
 function setOpen(open) { document.body.classList.toggle('open', open); $('panel').hidden = !open; $('log').scrollTop = $('log').scrollHeight; }
 
 window.assistant.onEvent((ev) => {
-  if (ev.type === 'status') { state = ev.state; mic = ev.mic; micNote = ev.micNote; showApproval(ev.approval); render(); }
+  if (ev.type === 'status') { state = ev.state; stopping = ev.stopping; mic = ev.mic; micNote = ev.micNote; showApproval(ev.approval); render(); }
   else if (ev.type === 'open') setOpen(ev.open);
   else if (ev.type === 'log') add(ev.kind, ev.text);
   else if (ev.type === 'reply') { add('resposta', ev.text); say(ev.text); }
@@ -95,8 +97,14 @@ window.assistant.onEvent((ev) => {
 
 // ------------------------------------------------------------ botões
 $('btn-start').onclick = () => act('start');
-$('btn-stop').onclick = $('mini-stop').onclick = () => act('stop');
-$('btn-int').onclick = () => act('interrupt');
+// o ✕ aparece onde estava o Interromper: o segundo clique de um clique duplo não pode encerrar a sessão
+$('btn-stop').onclick = $('mini-stop').onclick = () => { if (Date.now() - interruptedAt > 800) act('stop'); };
+for (const b of [$('btn-int'), $('mini-int')]) {
+  const go = () => { interruptedAt = Date.now(); act('interrupt'); };
+  // já no apertar: uma ação do assistente pode levar o mouse embora antes de o usuário soltar o botão
+  b.addEventListener('pointerdown', (e) => { if (e.button === 0) go(); });
+  b.addEventListener('click', (e) => { if (e.detail === 0) go(); }); // teclado
+}
 $('btn-mic').onclick = () => act('mic', !mic);
 $('btn-min').onclick = () => act('open', false);
 $('btn-speak').onclick = () => { speak = !speak; if (!speak) hush(); act('speak', speak); render(); };

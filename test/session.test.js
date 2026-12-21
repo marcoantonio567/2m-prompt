@@ -5,8 +5,9 @@ const { Session } = require('../assistant/session');
 
 const tick = (ms = 5) => new Promise(r => setTimeout(r, ms));
 function make(over = {}) {
-  const calls = [], events = [], sent = [];
-  const s = new Session({ overlay: { hwnd: () => 99, passThrough: () => {}, owns: h => h === 98 }, emit: e => events.push(e), resolve: over.resolve });
+  const calls = [], events = [], sent = [], shown = [];
+  const s = new Session({ overlay: { hwnd: () => 99, passThrough: () => {}, owns: h => h === 98, userAt: over.userAt || (() => '') },
+    cursor: { move: async p => { shown.push(['move', p]); calls.push(['cursor']); if (over.cursor) await over.cursor(); }, drag: p => shown.push(['drag', p]), effect: (k, d) => shown.push([k, d]) }, emit: e => events.push(e), resolve: over.resolve });
   s.run = {}; s.state = 'trabalhando'; s.sent = 1;
   s.proc = { exitCode: 0, stdin: { write: l => sent.push(JSON.parse(l)) } };
   s.desk = { close() {}, call: async (op, a) => {
@@ -15,7 +16,7 @@ function make(over = {}) {
     if (op === 'shot') return { jpg: 'x', w: 1000, h: 500, x: 0, y: 0, sw: 2000, sh: 1000, screens: 1, title: 't', process: 'p' };
     return { hwnd: 7, name: '', type: '', process: 'notepad', title: 'Bloco' };
   } };
-  return { s, calls, events, sent, ops: () => calls.map(c => c[0]) };
+  return { s, calls, events, sent, shown, ops: () => calls.map(c => c[0]) };
 }
 const danger = { probe: () => ({ hwnd: 7, name: 'Enviar', type: 'Button', process: 'msedge', title: 'Loja' }) };
 
@@ -76,10 +77,66 @@ test('interromper cancela a ação e barra as atrasadas até o Claude confirmar'
   await tick();
   assert.ok(!(await s.runTool('teclas', { teclas: 'f5' })).isError);
 });
-test('usuário assume o mouse: para', async () => {
-  const { s, sent } = make({ keys: () => ({ taken: true }) });
-  assert.ok((await s.runTool('teclas', { teclas: 'f5' })).isError);
-  assert.ok(sent.some(x => x.request?.subtype === 'interrupt'));
+test('interrupção sem confirmação não deixa a sessão barrada para sempre', async () => {
+  const { s } = make();
+  s.control = () => Promise.reject(new Error('sem resposta'));
+  s.interrupt(); s.state = 'pronta';
+  await tick();
+  assert.strictEqual(s.interrupting, 0);
+});
+test('interromper durante uma espera longa libera a fila na hora', async () => {
+  const { s, events } = make();
+  const t0 = Date.now(), p = s.runTool('esperar', { segundos: 10 });
+  await tick(); s.interrupt();
+  assert.ok(events.some(e => e.type === 'status' && e.stopping));
+  assert.ok((await p).isError);
+  assert.ok(Date.now() - t0 < 1000);
+  s.stop();
+});
+test('usuário com o botão do mouse apertado: espera soltar, sem interromper', async () => {
+  let n = 0;
+  const { s, sent, ops } = make({ click: () => (n++ < 2 ? { busy: true } : {}) });
+  await s.runTool('ver_tela', {});
+  assert.ok(!(await s.runTool('clicar', { x: 1, y: 1 })).isError);
+  assert.strictEqual(ops().filter(o => o === 'click').length, 3);
+  assert.ok(!sent.some(x => x.request?.subtype === 'interrupt'));
+});
+test('usuário indo clicar em Interromper: a ação espera por ele', async () => {
+  const { s, ops } = make({ userAt: () => '5,5' });
+  await s.runTool('ver_tela', {});
+  const p = s.runTool('clicar', { x: 1, y: 1 });
+  await tick(150);
+  assert.ok(!ops().includes('click'));
+  s.interrupt();
+  assert.ok((await p).isError);
+  assert.ok(!ops().includes('click'));
+  s.stop();
+});
+test('mouse esquecido em cima do botão não atrasa as ações', async () => {
+  const { s, ops } = make({ userAt: () => '5,5' });
+  s.parked = '5,5';
+  await s.runTool('ver_tela', {});
+  const t0 = Date.now();
+  await s.runTool('clicar', { x: 1, y: 1 });
+  assert.ok(ops().includes('click') && Date.now() - t0 < 1500);
+});
+test('o cursor chega ao ponto antes da ação e destaca o que ela faz', async () => {
+  const { s, shown, ops } = make();
+  await s.runTool('ver_tela', {});
+  await Promise.all([s.runTool('clicar', { x: 100, y: 50, vezes: 2 }), s.runTool('rolar', { x: 10, y: 10, dy: -3 }), s.runTool('arrastar', { x: 0, y: 0, x2: 50, y2: 50 })]);
+  assert.ok(ops().indexOf('cursor') < ops().indexOf('click'));
+  assert.deepStrictEqual(shown, [
+    ['move', { x: 200, y: 100 }], ['click', { button: 'esquerdo', count: 2 }],
+    ['move', { x: 20, y: 20 }], ['scroll', { to: 'cima' }],
+    ['move', { x: 0, y: 0 }], ['press', undefined], ['drag', { x: 100, y: 100 }], ['release', undefined],
+  ]);
+});
+test('interromper com o cursor a caminho: não clica', async () => {
+  let s;
+  const m = make({ cursor: async () => s.interrupt() }); s = m.s;
+  await s.runTool('ver_tela', {});
+  assert.ok((await s.runTool('clicar', { x: 1, y: 1 })).isError);
+  assert.ok(!m.ops().includes('click'));
   s.stop();
 });
 test('não digita em campo de senha', async () => {

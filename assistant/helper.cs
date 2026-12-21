@@ -181,20 +181,21 @@ static class Speech {
 }
 
 static class Desktop {
-  static Point? last;           // onde o assistente deixou o mouse: se mudou, o usuário assumiu
-  const int TakeoverPx = 12;
+  static Point? last;           // onde o assistente deixou o mouse: se mudou, o usuário está usando
+  const int UserMovedPx = 12;
 
   static int I(Dict m, string k, int def = 0) { object v; return m.TryGetValue(k, out v) && v != null ? Convert.ToInt32(v) : def; }
   static long L(Dict m, string k) { object v; return m.TryGetValue(k, out v) && v != null ? Convert.ToInt64(v) : 0; }
   static string S(Dict m, string k) { object v; return m.TryGetValue(k, out v) && v != null ? v.ToString() : ""; }
 
-  static bool Taken() {
-    if (last == null) return false;
-    Point p; Native.GetCursorPos(out p);
-    return Math.Abs(p.X - last.Value.X) > TakeoverPx || Math.Abs(p.Y - last.Value.Y) > TakeoverPx;
+  // O usuário mexeu no mouse desde a última ação? Isso não para nada: só faz o mouse voltar para onde ele estava.
+  static bool UserMoved(Point p) {
+    return last != null && (Math.Abs(p.X - last.Value.X) > UserMovedPx || Math.Abs(p.Y - last.Value.Y) > UserMovedPx);
   }
+  static bool ButtonHeld() { return Native.GetAsyncKeyState(1) < 0 || Native.GetAsyncKeyState(2) < 0 || Native.GetAsyncKeyState(4) < 0; }
   static Dict Flag(string k) { return new Dict { { k, true } }; }
-  static void Place(int x, int y) {
+  static void Place(int x, int y, bool hold = false) {
+    if (hold) Native.Hold(x, y);
     Native.SetCursorPos(x, y);
     Point p; Native.GetCursorPos(out p); last = p;
     Thread.Sleep(40);
@@ -205,31 +206,36 @@ static class Desktop {
     long avoid = L(m, "avoid"); // a janela do próprio assistente: ele nunca pode clicar ou digitar nela
     int x = I(m, "x"), y = I(m, "y");
     switch (op) {
-      case "reset": last = null; return new Dict();
       case "shot": return Shot(I(m, "screen"), I(m, "maxW", 1366));
       case "probe": return Probe(() => AutomationElement.FromPoint(new System.Windows.Point(x, y)), Root(Native.WindowFromPoint(new Point(x, y))));
       case "probeFocus": return Probe(() => AutomationElement.FocusedElement, Native.GetForegroundWindow());
       case "windows": return Windows(avoid);
       case "activate": return new Dict { { "active", Activate((IntPtr)L(m, "hwnd")) } };
       case "move": case "click": case "scroll": case "drag":
-        if (Taken()) return Flag("taken");
+        if (ButtonHeld()) return Flag("busy");
         if ((long)Root(Native.WindowFromPoint(new Point(x, y))) == avoid) return Flag("overlay");
         if (op == "drag" && (long)Root(Native.WindowFromPoint(new Point(I(m, "x2"), I(m, "y2")))) == avoid) return Flag("overlay");
-        Place(x, y);
-        if (op == "click") Click(S(m, "button"), Math.Max(1, Math.Min(3, I(m, "count", 1))));
-        if (op == "scroll") {
-          if (I(m, "dy") != 0) Native.Mouse(0x0800, -120 * I(m, "dy"));
-          if (I(m, "dx") != 0) Native.Mouse(0x1000, 120 * I(m, "dx"));
-        }
-        if (op == "drag") {
-          int x2 = I(m, "x2"), y2 = I(m, "y2");
-          Native.Mouse(0x0002, 0);
-          try { for (int i = 1; i <= 15; i++) { Place(x + (x2 - x) * i / 15, y + (y2 - y) * i / 15); } }
-          finally { Native.Mouse(0x0004, 0); }
-        }
+        Point user; Native.GetCursorPos(out user);
+        bool giveBack = op != "move" && UserMoved(user);
+        // Durante a ação (décimos de segundo) o mouse fica preso no ponto: um movimento do usuário não desvia o clique.
+        try {
+          Place(x, y, op != "move");
+          if (op == "click") Click(x, y, S(m, "button"), Math.Max(1, Math.Min(3, I(m, "count", 1))));
+          if (op == "scroll") {
+            if (I(m, "dy") != 0) Native.MouseAt(x, y, 0x0800, -120 * I(m, "dy"));
+            if (I(m, "dx") != 0) Native.MouseAt(x, y, 0x1000, 120 * I(m, "dx"));
+          }
+          if (op == "drag") {
+            int x2 = I(m, "x2"), y2 = I(m, "y2");
+            Native.MouseAt(x, y, 0x0002, 0);
+            try { for (int i = 1; i <= 15; i++) { Place(x + (x2 - x) * i / 15, y + (y2 - y) * i / 15, true); } }
+            finally { Native.MouseAt(x2, y2, 0x0004, 0); }
+          }
+          if (giveBack) Thread.Sleep(40);
+        } finally { Native.Release(); }
+        if (giveBack) Place(user.X, user.Y);
         return new Dict();
       case "text": case "keys":
-        if (Taken()) return Flag("taken");
         long fg = (long)Native.GetForegroundWindow();
         if (fg == avoid) return Flag("overlay");
         if (L(m, "hwnd") != 0 && fg != L(m, "hwnd")) return Flag("changed");
@@ -240,11 +246,11 @@ static class Desktop {
     throw new Exception("operação desconhecida: " + op);
   }
 
-  static void Click(string button, int count) {
+  static void Click(int x, int y, string button, int count) {
     uint down = 0x0002, up = 0x0004;
     if (button == "direito") { down = 0x0008; up = 0x0010; }
     if (button == "meio") { down = 0x0020; up = 0x0040; }
-    for (int i = 0; i < count; i++) { Native.Mouse(down, 0); Thread.Sleep(30); Native.Mouse(up, 0); Thread.Sleep(50); }
+    for (int i = 0; i < count; i++) { Native.MouseAt(x, y, down, 0); Thread.Sleep(30); Native.MouseAt(x, y, up, 0); Thread.Sleep(50); }
   }
 
   static readonly Dictionary<string, ushort> Vk = new Dictionary<string, ushort> {
@@ -356,6 +362,11 @@ static class Native {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vk);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
+  [DllImport("user32.dll")] static extern bool ClipCursor(ref RECT r);
+  [DllImport("user32.dll")] static extern bool ClipCursor(IntPtr none);
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point p);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -383,7 +394,16 @@ static class Native {
     if (SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))) != a.Length)
       throw new Exception("O Windows bloqueou a entrada (janela de administrador ou tela protegida?).");
   }
-  public static void Mouse(uint flags, int data) { var i = new INPUT { type = 0 }; i.u.mi = new MOUSEINPUT { flags = flags, data = data }; Push(i); }
+  static INPUT M(int dx, int dy, uint flags, int data) { var i = new INPUT { type = 0 }; i.u.mi = new MOUSEINPUT { dx = dx, dy = dy, flags = flags, data = data }; return i; }
+  public static void Hold(int x, int y) { var r = new RECT { left = x, top = y, right = x + 1, bottom = y + 1 }; ClipCursor(ref r); }
+  public static void Release() { ClipCursor(IntPtr.Zero); }
+  // Posição e botão no mesmo evento. O Windows solta o mouse quando a janela em foco muda (o próprio clique faz isso): prende de novo.
+  public static void MouseAt(int x, int y, uint flags, int data) {
+    Hold(x, y);
+    int left = GetSystemMetrics(76), top = GetSystemMetrics(77), w = GetSystemMetrics(78), h = GetSystemMetrics(79); // todos os monitores
+    int ax = (int)(((long)(x - left) * 65536 + w - 1) / w), ay = (int)(((long)(y - top) * 65536 + h - 1) / h);
+    Push(M(ax, ay, 0x0001 | 0x4000 | 0x8000 | flags, data));
+  }
   static INPUT K(ushort vk, ushort scan, uint flags) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { vk = vk, scan = scan, flags = flags }; return i; }
   public static void Key(ushort vk, bool up) {
     bool ext = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5D || vk == 0x2C;

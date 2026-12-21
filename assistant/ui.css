@@ -11,13 +11,15 @@ button:disabled { opacity: .45; cursor: default; }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .primary { background: var(--accent); border-color: var(--accent); color: #1a120c; font-weight: 600; }
 .primary:hover { background: #f0a37a; }
-.stop { background: var(--danger); border-color: var(--danger); color: #1c0b0b; font-weight: 600; }
-.stop:hover { background: #ec7f7f; }
+.stop { background: #d92f2f; border-color: #ff8f8f; color: #fff; font-weight: 700; }
+.stop:hover { background: #c22424; }
 
 #float { position: fixed; right: 6px; bottom: 6px; display: flex; align-items: center; gap: 8px; }
 #orb { width: 60px; height: 60px; border-radius: 50%; font-size: 24px; color: var(--accent); background: var(--panel); border: 3px solid var(--line); touch-action: none; }
 #mini-stop { width: 44px; height: 44px; border-radius: 50%; padding: 0; display: none; }
-body:not([data-state=parada]) #mini-stop { display: block; }
+body:not([data-state=parada]):not([data-state=trabalhando]) #mini-stop { display: block; }
+#mini-int { display: none; height: 50px; padding: 0 16px; border: 2px solid #fff; border-radius: 25px; font-size: 15.5px; white-space: nowrap; }
+body[data-state=trabalhando] #mini-int { display: block; }
 body[data-state=iniciando] #orb { border-color: var(--muted); }
 body[data-state=pronta] #orb { border-color: var(--live); }
 body[data-state=trabalhando] #orb { border-color: var(--work); animation: pulse 1.2s ease-in-out infinite; }
@@ -65,4 +67,6 @@ body:not([data-state=parada]) #live { display: flex; }
 body:not([data-state=parada]) #btn-start { display: none; }
 #live input { flex: 1 1 75%; min-width: 0; width: 0; font: inherit; color: inherit; background: #13161a; border: 1px solid var(--line); border-radius: 6px; padding: 6px 9px; }
 #btn-mic.on { border-color: var(--live); background: #1f3529; }
-#btn-int, #btn-stop { flex: 1 1 45%; }
+#btn-int { flex: 1 1 55%; padding: 10px; font-size: 15px; }
+#btn-int:disabled { background: var(--panel-2); border-color: var(--line); color: inherit; font-weight: 400; }
+#btn-stop { flex: 1 1 30%; }

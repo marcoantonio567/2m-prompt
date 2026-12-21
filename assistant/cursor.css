@@ -1,0 +1,18 @@
+/* a ponta da seta e o centro dos efeitos ficam em (36, 36): é o HOT de cursor.js */
+html, body { margin: 0; overflow: hidden; background: transparent; }
+body { opacity: 0; transition: opacity .2s; }
+body.on { opacity: 1; }
+#arrow { position: absolute; left: 34px; top: 34px; transform-origin: 2px 2px; transition: transform .09s; filter: drop-shadow(0 1px 2px rgba(0,0,0,.55)); }
+#arrow path { fill: #f07f3c; stroke: #fff; stroke-width: 2.4; stroke-linejoin: round; }
+body.down #arrow { transform: scale(.84); }
+#fx { position: absolute; left: 36px; top: 36px; }
+.ring { position: absolute; left: -32px; top: -32px; width: 64px; height: 64px; box-sizing: border-box; border: 5px solid #f07f3c; border-radius: 50%; box-shadow: 0 0 0 1.5px #fff, inset 0 0 0 1.5px #fff; opacity: 0; animation: ring .5s ease-out; }
+.ring.direito { border-color: #3f8fe0; }
+.hold { position: absolute; left: -15px; top: -15px; width: 30px; height: 30px; box-sizing: border-box; border: 4px solid #f07f3c; border-radius: 50%; box-shadow: 0 0 0 1.5px #fff; background: rgba(240,127,60,.35); }
+@keyframes ring { from { transform: scale(.2); opacity: 1; } 60% { opacity: 1; } to { transform: scale(1); opacity: 0; } }
+.wheel { position: absolute; left: -10px; top: -10px; width: 20px; height: 20px; }
+.wheel i { position: absolute; left: 3px; top: -26px; width: 14px; height: 14px; box-sizing: border-box; border: solid #f07f3c; border-width: 5px 0 0 5px; filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff); opacity: 0; transform: rotate(45deg); animation: wheel .6s ease-out; }
+.wheel i + i { top: -14px; animation-delay: .1s; }
+/* deslocados para o lado: a seta fica à direita e abaixo da ponta */
+.baixo { transform: translateX(-14px) rotate(180deg); } .direita { transform: translateY(-14px) rotate(90deg); } .esquerda { transform: rotate(-90deg); }
+@keyframes wheel { from { opacity: 0; } 30%, 60% { opacity: 1; } to { opacity: 0; } }

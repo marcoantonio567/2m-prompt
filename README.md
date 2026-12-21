@@ -239,11 +239,13 @@ Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 
 ## 🎙 Assistente do computador (voz)
 Um **botão flutuante** fica por cima de qualquer programa. Clique nele, depois em **Iniciar sessão**, e fale o que quer fazer no computador.
 O assistente (Claude Code) vê a tela, usa mouse e teclado e também os conectores da sua conta do Claude (Gmail, Drive etc.).
-- **Só funciona em sessão**: antes de iniciar, nada ouve nem captura. A borda do botão indica o estado (verde = ativa, amarela = controlando) e o **■** encerra.
+- **Só funciona em sessão**: antes de iniciar, nada ouve nem captura. A borda do botão indica o estado (verde = ativa, amarela = controlando) e o **✕** encerra.
   A sessão também acaba depois de 10 minutos sem uso.
 - **Mensagens na tela**: com o painel recolhido, o que o assistente tem a dizer aparece ao lado do botão, por cima dos programas e sem tirar o foco deles.
   A mensagem some sozinha depois do tempo de leitura (com o mouse em cima, espera) ou no **×**. Perguntas ficam até você responder ou dispensar. A conversa completa continua no painel.
-- **Parar**: diga “pare”, clique em **Interromper**, mexa no mouse ou aperte **Ctrl+Alt+P** (encerra tudo).
+- **Cursor do assistente**: uma seta laranja, por cima dos programas, vai até cada ponto onde ele vai clicar, arrastar ou rolar e destaca o clique com um anel. É só um desenho: não recebe cliques e não aparece nas capturas.
+- **Parar**: diga “pare” ou clique em **■ Interromper**, que aparece ao lado do botão flutuante (e no painel) enquanto ele trabalha; a sessão continua. **Ctrl+Alt+P** encerra tudo.
+  Mexer no mouse não para a tarefa. Se você estiver usando o mouse, ele volta para onde estava depois de cada clique do assistente; se estiver indo até o botão, o assistente espera você clicar.
 - **Confirmação**: enviar, comprar, excluir, instalar, rodar comandos, alterar arquivos e afins esperam o seu clique em **Permitir uma vez**. Por voz só dá para recusar.
 - **Voz**: a fala vira texto no próprio computador, sem internet e sem depender do ditado do Windows. No primeiro uso o app baixa o modelo (cerca de 670 MB, em `%APPDATA%\2M Prompt\assistente-voz`).
   Com o microfone ligado, ele usa por volta de 1 GB de memória. O texto sai 1 a 3 segundos depois que você para de falar; para interromper, “pare agora” é mais certeiro que só “pare”.

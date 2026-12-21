@@ -5,9 +5,10 @@ const path = require('path');
 const fs = require('fs');
 const { Session } = require('./session');
 const { Messages, fromEvent, place } = require('./messages');
+const { createCursor } = require('./cursor');
 
 const STOP_KEY = 'Control+Alt+P';
-const SIZES = { botao: [72, 72], ativo: [124, 72], painel: [372, 500] };
+const SIZES = { botao: [72, 72], ativo: [124, 72], trabalhando: [232, 72], painel: [372, 500] };
 
 let deps = null, overlay = null, session = null, cfg = null, open = false, drag = null, passing = false;
 const CFG_FILE = () => path.join(app.getPath('userData'), 'assistente.json');
@@ -26,7 +27,7 @@ const send = (ev) => { if (overlay && !overlay.isDestroyed()) overlay.webContent
 // cfg.x / cfg.y guardam o canto inferior direito: é ele que fica parado quando o painel abre e fecha
 function layout() {
   if (!overlay || overlay.isDestroyed()) return;
-  const [w, h] = open ? SIZES.painel : session && session.active ? SIZES.ativo : SIZES.botao;
+  const [w, h] = open ? SIZES.painel : SIZES[session && session.state] || (session && session.active ? SIZES.ativo : SIZES.botao);
   const area = (cfg.x != null ? screen.getDisplayNearestPoint({ x: cfg.x - 20, y: cfg.y - 20 }) : screen.getPrimaryDisplay()).workArea;
   const right = cfg.x ?? area.x + area.width - 16, bottom = cfg.y ?? area.y + area.height - 16;
   overlay.setBounds({
@@ -87,7 +88,6 @@ function createMessages() {
   });
   w.setAlwaysOnTop(true, 'screen-saver');
   w.setContentProtection(true); // fora das capturas, como o painel
-  w.setIgnoreMouseEvents(passing);
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   w.webContents.on('will-navigate', e => e.preventDefault());
   w.webContents.on('render-process-gone', closeMessages);
@@ -101,7 +101,7 @@ function placeMessages() {
   const { maxH, ...b } = place(btn, msgSize, screen.getDisplayMatching(btn).workArea);
   if (msgSize.height > maxH && messages.items.length > 1) return messages.dropOldest(); // a página mede de novo
   msgWin.setBounds(b);
-  if (!msgWin.isVisible()) msgWin.showInactive();
+  if (!msgWin.isVisible()) { msgWin.showInactive(); msgWin.setIgnoreMouseEvents(passing); } // nesta ordem: ignorar o mouse antes de mostrar a faria sair nas capturas
 }
 function tickMessages() {
   if (msgHover && msgWin) {
@@ -122,14 +122,26 @@ const messageActions = {
   ready: () => sendMessages(),
   size: (w, h) => { if (messages.items.length && w > 0 && h > 0) { msgSize = { width: Math.ceil(w), height: Math.ceil(h) }; placeMessages(); } },
   hover: () => { msgHover = true; },
-  // ir com o mouse até o × não é assumir o controle do computador
-  dismiss: (id) => { messages.dismiss(id); if (session) session.forgiveMouse(); },
-  open: () => { setOpen(true); if (session) session.forgiveMouse(); },
+  dismiss: (id) => messages.dismiss(id),
+  open: () => setOpen(true),
 };
+
+// ---------------------------------------------------------------- cursor do assistente
+const cursor = createCursor({
+  home: () => { const b = overlay.getBounds(); return { x: b.x + b.width - 36, y: b.y + b.height - 36 }; },
+});
+const handle = (w) => (w && !w.isDestroyed() ? Number(w.getNativeWindowHandle().readBigUInt64LE()) : 0);
+// alguma janela do assistente está por cima de um destes pontos (em pixels reais)?
+const covers = (points) => onWindows(points.map(p => screen.screenToDipPoint({ x: Math.round(p.x), y: Math.round(p.y) })));
+const onWindows = (points) => [overlay, msgWin].some((w) => {
+  if (!w || w.isDestroyed() || !w.isVisible()) return false;
+  const b = w.getBounds();
+  return points.some(p => p.x >= b.x - 2 && p.x <= b.x + b.width + 2 && p.y >= b.y - 2 && p.y <= b.y + b.height + 2);
+});
 
 function setEnabled(on) {
   if (on) createOverlay();
-  else { if (session) session.stop(); if (overlay && !overlay.isDestroyed()) overlay.destroy(); overlay = null; open = false; }
+  else { if (session) session.stop(); if (overlay && !overlay.isDestroyed()) overlay.destroy(); overlay = null; open = false; cursor.dispose(); }
 }
 
 // ---------------------------------------------------------------- o que a ferramenta "abrir" aceita
@@ -174,22 +186,31 @@ function startSession() {
     helperDir: path.join(app.getPath('userData'), 'assistente-bin'),
     voiceDir: path.join(app.getPath('userData'), 'assistente-voz'),
     overlay: {
-      hwnd: () => (overlay && !overlay.isDestroyed() ? Number(overlay.getNativeWindowHandle().readBigUInt64LE()) : 0),
-      passThrough: (on) => { if (passing === on || !overlay || overlay.isDestroyed()) return; passing = on; overlay.setIgnoreMouseEvents(on); if (msgWin) msgWin.setIgnoreMouseEvents(on); },
-      owns: (hwnd) => !!msgWin && Number(msgWin.getNativeWindowHandle().readBigUInt64LE()) === hwnd,
+      hwnd: () => handle(overlay),
+      // só quando o ponto está mesmo atrás delas: fora disso, o clique do usuário em Interromper tem de funcionar sempre
+      passThrough: (want, points = []) => {
+        if (!want && overlay && !overlay.isDestroyed()) overlay.moveTop(); // clicar numa janela “sempre visível” a põe por cima do botão Interromper
+        const on = want && covers(points);
+        if (passing === on || !overlay || overlay.isDestroyed()) return;
+        passing = on; overlay.setIgnoreMouseEvents(on); if (msgWin && msgWin.isVisible()) msgWin.setIgnoreMouseEvents(on);
+      },
+      userAt: () => { const p = screen.getCursorScreenPoint(); return onWindows([p]) ? `${p.x},${p.y}` : ''; },
+      owns: (hwnd) => handle(msgWin) === hwnd || cursor.owns(hwnd),
     },
+    cursor,
     resolve,
     emit: (ev) => {
       if (ev.type === 'status') {
         if (ev.approval && !open) setOpen(true);
         layout();
+        if (ev.state !== 'trabalhando') cursor.hide(ev.state === 'parada' ? 0 : undefined);
       }
       if (ev.type === 'stopped') { globalShortcut.unregister(STOP_KEY); if (ev.reason && !open) setOpen(true); }
       send(ev);
       announce(ev);
     },
   });
-  if (!globalShortcut.register(STOP_KEY, () => session && session.stop())) send({ type: 'log', kind: 'aviso', text: 'O atalho Ctrl+Alt+P já está em uso por outro programa. Use o botão ■ para parar.' });
+  if (!globalShortcut.register(STOP_KEY, () => session && session.stop())) send({ type: 'log', kind: 'aviso', text: 'O atalho Ctrl+Alt+P já está em uso por outro programa. Use os botões Interromper e Encerrar.' });
   session.start({ mic: true });
 }
 
@@ -243,7 +264,7 @@ function init(d) {
   screen.on('display-removed', layout);
   setEnabled(cfg.enabled);
 }
-function dispose() { if (session) session.stop(); if (overlay && !overlay.isDestroyed()) overlay.destroy(); overlay = null; }
+function dispose() { if (session) session.stop(); if (overlay && !overlay.isDestroyed()) overlay.destroy(); overlay = null; cursor.dispose(); }
 const visible = () => !!overlay && !overlay.isDestroyed();
 
 module.exports = { init, dispose, visible };
