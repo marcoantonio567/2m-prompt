@@ -1101,7 +1101,7 @@ function restartApp() {
   save();
   setTimeout(() => api.app.restart(), 350);
 }
-const CODE_NAMES = { 'main.js': 'processo principal', 'preload.js': 'ponte', 'pty-host.js': 'terminais', 'renderer/index.html': 'tela', 'renderer/app.js': 'tela', 'renderer/styles.css': 'visual' };
+const CODE_NAMES = { 'main.js': 'processo principal', 'preload.js': 'ponte', 'pty-host.js': 'terminais', 'renderer/index.html': 'tela', 'renderer/asking.js': 'tela', 'renderer/app.js': 'tela', 'renderer/styles.css': 'visual' };
 let appUpdated = false;   // aviso visível: o código mudou e o Claude já terminou a tarefa
 let codeFiles = [];       // arquivos do app que mudaram desde que ele abriu
 // o Claude/Codex ainda está mexendo no próprio app (rodando, agente, ou parado pedindo permissão)
@@ -1109,7 +1109,7 @@ function selfWorking() {
   const self = state.projects.find(p => p.self);
   if (!self) return false;
   return [...sessions.values()].some(s => s.projectId === self.id && s.alive && isAgent(s) &&
-    (s.busy || s.bgAgents || s.attn === 'wait' || ASKING_RE.test(screenText(s))));
+    (s.busy || s.bgAgents || s.asking || s.attn === 'wait' || ASKING_RE.test(screenText(s))));
 }
 function showUpdateBar(files) {
   codeFiles = files || [];
@@ -1172,9 +1172,9 @@ function renderTerminals() {
   if (proj) ui.activeByProject[proj.id] = active;
   if (clearSeenAttn()) { renderProjects(); updateWindowTitle(); }
 
-  const actTip = (s) => (s.busy ? ' — rodando…' : s.attn === 'wait' ? ' — precisa de você' : s.bgAgents ? ` — rodando ${s.bgAgents} agente${s.bgAgents > 1 ? 's' : ''}${s.bgAgentNames?.length ? ': ' + s.bgAgentNames.join(', ') : ''}…` : s.attn === 'done' ? ' — terminou' : '');
+  const actTip = (s) => (s.busy ? ' — rodando…' : s.asking || s.attn === 'wait' ? ' — precisa de você' : s.bgAgents ? ` — rodando ${s.bgAgents} agente${s.bgAgents > 1 ? 's' : ''}${s.bgAgentNames?.length ? ': ' + s.bgAgentNames.join(', ') : ''}…` : s.attn === 'done' ? ' — terminou' : '');
   $('#term-tabs').replaceChildren(...mine.map(s => h('div', {
-    class: `ttab ${s.kind}` + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead') + (s.busy ? ' busy' : s.attn === 'wait' ? ' attn-wait' : s.bgAgents ? ' agent' : s.attn ? ' attn-' + s.attn : ''),
+    class: `ttab ${s.kind}` + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead') + (s.busy ? ' busy' : s.asking || s.attn === 'wait' ? ' attn-wait' : s.bgAgents ? ' agent' : s.attn ? ' attn-' + s.attn : ''),
     title: s.alive ? s.title + actTip(s) : s.title + ' (encerrada)',
     onclick: () => activateSession(s.id),
     onauxclick: (e) => { if (e.button === 1) closeSession(s.id); },
@@ -1247,7 +1247,8 @@ const exitMessage = (s, code) => (s.kind === 'django'
 api.pty.onExit((id, code) => {
   const s = sessions.get(id);
   if (!s) return;
-  s.alive = false; s.busy = false; s.attn = null; s.bgAgents = 0; s.agentGoneAt = 0;
+  s.alive = false; s.busy = false; s.attn = null; s.asking = null; s.askSeen = 0; s.bgAgents = 0; s.agentGoneAt = 0;
+  closeNotice(s);
   if (s.srvBar) renderSrvBar(s);
   s.term.write(exitMessage(s, code));
   renderTerminals(); renderProjects();
@@ -1281,6 +1282,7 @@ function trackActivity(s) {
   if (t < (s.muteUntil || 0) || t - (s.lastInput || 0) < ACT.echoMs) return;
   if (!s.actStart || t - (s.lastOut || 0) > ACT.gapMs) s.actStart = t; // começou um trecho novo de saída
   s.lastOut = t;
+  if (s.asking) return; // só está redesenhando a pergunta
   if (!s.busy && t - s.actStart >= ACT.startMs) {
     s.busy = true; s.busySince = s.actStart; s.attn = null; s.agentGoneAt = 0;
     activityChanged();
@@ -1290,7 +1292,8 @@ function trackActivity(s) {
 function screenText(s) {
   const b = s.term.buffer.active;
   const out = [];
-  for (let i = b.viewportY; i < b.viewportY + s.term.rows; i++) out.push(b.getLine(i)?.translateToString(true) || '');
+  for (let i = b.baseY; i < b.baseY + s.term.rows; i++) // o fim da tela, mesmo com o terminal rolado para cima
+    out.push(b.getLine(i)?.translateToString(true) || '');
   return out.join('\n');
 }
 
@@ -1311,6 +1314,29 @@ function finishActivity(s) {
       activityChanged();
     } else settleActivity(s, false);
   });
+}
+
+// O agente parou numa pergunta (permissão, escolha, plano…) ou acabou de receber a resposta.
+function checkAsking(s) {
+  const ask = askingOnScreen(screenText(s));
+  if (ask && !s.asking) {
+    s.askSeen = (s.askSeen || 0) + 1;
+    if (s.askSeen < 2) return; // duas olhadas seguidas: não vale tela pela metade nem respondida na hora
+    s.asking = { ...ask, since: Date.now(), working: s.busy };
+    if (s.busy) { s.busy = false; s.agentSince = s.agentSince || s.busySince; } // a tarefa continua depois da resposta
+    if (!sessionVisible(s)) { s.attn = 'wait'; notifyActivity(s, true, 0); }
+    activityChanged();
+  } else if (!ask) {
+    s.askSeen = 0;
+    if (!s.asking) return;
+    const { since, working } = s.asking, t = Date.now();
+    s.asking = null;
+    if (s.attn === 'wait') s.attn = null;
+    closeNotice(s);
+    if (s.agentSince) s.agentSince += t - since; // o tempo esperando você não conta como trabalho
+    if (working) { s.busy = true; s.busySince = s.lastOut = t; } // volta a trabalhar: ao parar, avisa que terminou
+    activityChanged();
+  }
 }
 
 // terminou de verdade (ou parou pedindo algo): avisa
@@ -1339,12 +1365,18 @@ function notifyActivity(s, asking, dur) {
   if (state.settings.notifyDone === false) return;
   const proj = state.projects.find(p => p.id === s.projectId);
   const title = asking ? `${proj?.name || 'Projeto'}: ${AGENTS[s.kind]} precisa de você` : `${proj?.name || 'Projeto'}: ${AGENTS[s.kind]} terminou`;
-  const body = asking ? `${s.title} está esperando uma resposta.` : `${s.title} · trabalhou por ${fmtDur(dur)}`;
+  const body = asking ? `${s.title} está esperando você${s.asking?.question ? `: ${s.asking.question}` : '.'}` : `${s.title} · trabalhou por ${fmtDur(dur)}`;
   api.app.attention();
+  closeNotice(s); // um aviso por sessão; o novo aparece de novo na tela em vez de só trocar o texto
   try {
-    const n = new Notification(title, { body, icon: 'icon.png', tag: 'sess-' + s.id });
+    const n = s.notice = new Notification(title, { body, icon: 'icon.png', tag: 'sess-' + s.id });
     n.onclick = () => openSessionFromNotice(s.id);
   } catch {}
+}
+
+function closeNotice(s) {
+  try { s.notice?.close(); } catch {}
+  s.notice = null;
 }
 
 function openSessionFromNotice(id) {
@@ -1362,11 +1394,11 @@ function clearSeenAttn() {
   return changed;
 }
 
-// projeto: rodando > precisa de você > terminou
+// projeto: precisa de você > rodando > terminou (uma sessão rodando não esconde outra que está parada esperando)
 function projectActivity(pid) {
   const mine = [...sessions.values()].filter(s => s.projectId === pid && s.alive && isAgent(s));
+  if (mine.some(s => s.asking || s.attn === 'wait')) return 'wait';
   if (mine.some(s => s.busy)) return 'busy';
-  if (mine.some(s => s.attn === 'wait')) return 'wait';
   if (mine.some(s => s.bgAgents)) return 'agent';
   if (mine.some(s => s.attn === 'done')) return 'done';
   return null;
@@ -1388,6 +1420,8 @@ function updateWindowTitle() {
 setInterval(() => {
   const t = Date.now();
   for (const s of sessions.values()) {
+    if (s.alive && isAgent(s)) checkAsking(s);
+    if (s.asking) continue;
     if (s.busy && (!s.alive || t - (s.lastOut || 0) > ACT.quietMs)) finishActivity(s);
     else if (s.bgAgents && !s.busy && !s.checkingAgents) {
       if (!s.alive) { settleActivity(s, false); continue; }

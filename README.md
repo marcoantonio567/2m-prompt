@@ -50,7 +50,7 @@ O 2M Prompt organiza isso **por projeto (pasta de código)**: cada prompt tem um
 | 🗂️ **Prompts por projeto** | Status *Pronto · Aguardando · Rascunho · Usado*, notas, busca, arrastar para ordenar |
 | ▶️ **Usar com um clique** | Manda para uma sessão aberta, abre uma nova no app (ou no lugar da atual), ou só copia |
 | 🖥️ **Terminais integrados** | Claude, Codex, PowerShell e SSH em abas (xterm.js + node-pty) |
-| 🔔 **Aviso de “terminou”** | Cada projeto mostra *⟳ rodando*, *✓ terminou* ou *● sua vez*; notificação do Windows e ícone piscando na barra de tarefas |
+| 🔔 **Avisos de “terminou” e “precisa de você”** | Cada projeto mostra *⟳ rodando*, *✓ terminou* ou *● sua vez*; notificação do Windows e ícone piscando na barra de tarefas quando o Claude/Codex conclui ou para pedindo permissão, resposta ou aprovação de plano (não avisa se você já está vendo a sessão) |
 | ✨ **Prompts escritos pela IA** | Gerador no app + servidor **MCP** próprio: o agente salva prompts direto na sua fila |
 | 🐍 **Django** | Runserver com porta livre automática, `migrate` antes, link clicável e logins de teste |
 | 🟩 **Node.js** | Lista os scripts do `package.json` e roda com um clique |
@@ -300,6 +300,6 @@ O assistente (Claude Code) vê a tela, usa mouse e teclado e também os conector
 | `pty-host.js` | Segura os terminais num processo separado (sobrevive ao reiniciar o app) |
 | `mcp-server.js` | Servidor MCP (`listar_projetos`, `listar_prompts`, `adicionar_prompts`) usado pelo Claude Code / Codex |
 | `assistant/` | Assistente do computador: janela flutuante, mensagens na tela (`messages.js`), reconhecimento de voz local (`speech-local.js`, com [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) e o modelo [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) da NVIDIA, CC BY 4.0), sessão do Claude, regras de confirmação (`gate.js`) e auxiliar do Windows (`helper.cs`, compilado no primeiro uso com o `csc.exe` do Windows) |
-| `test/` | Testes do assistente (`npm test`) |
+| `test/` | Testes do assistente e dos avisos das sessões (`npm test`) |
 | `launcher.js` | Repassa o prompt intacto quando abre no Windows Terminal |
 | `renderer/` | Interface (HTML/CSS/JS + xterm.js) |
