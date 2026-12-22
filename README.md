@@ -48,6 +48,7 @@ O 2M Prompt organiza isso **por projeto (pasta de código)**: cada prompt tem um
 |---|---|
 | 🗂️ **Prompts por projeto** | Status *Pronto · Aguardando · Rascunho · Usado*, notas, busca, arrastar para ordenar |
 | ▶️ **Usar com um clique** | Manda para uma sessão aberta, abre uma nova no app (ou no lugar da atual), ou só copia |
+| 🎚️ **Modelo e esforço por prompt** | Cada prompt pode ter o seu agente, modelo e esforço; sem escolher, vale o padrão do Claude |
 | 🖥️ **Terminais integrados** | Claude, Codex, PowerShell e SSH em abas (xterm.js + node-pty) |
 | 🔔 **Avisos de “terminou” e “precisa de você”** | Cada projeto mostra *⟳ rodando*, *✓ terminou* ou *● sua vez*; notificação do Windows e ícone piscando na barra de tarefas quando o Claude/Codex conclui ou para pedindo permissão, resposta ou aprovação de plano (não avisa se você já está vendo a sessão) |
 | ✨ **Prompts escritos pela IA** | Gerador no app + servidor **MCP** próprio: o agente salva prompts direto na sua fila |
@@ -99,7 +100,19 @@ Os caminhos do `claude` e do `codex` são detectados sozinhos. Se não estiverem
 - abrir uma **nova sessão no lugar de uma aberta** (fecha a sessão antiga e começa uma limpa com o prompt)
 - só copiar
 
-**Shift + clique em ▶ Usar** manda direto para a sessão ativa, sem abrir o diálogo.
+**Shift + clique em ▶ Usar** manda direto, sem abrir o diálogo: usa a sessão aberta que estiver no modelo e esforço do prompt
+(a ativa primeiro) ou abre uma nova.
+
+### Modelo e esforço
+No editor do prompt e no diálogo **▶ Usar** há três campos: **Rodar com**, **Modelo** e **Esforço**.
+- **Padrão**: não manda nada, e vale o que está nos argumentos extras do projeto ou no próprio Claude/Codex.
+- **Claude**: Fable, Opus, Sonnet e Haiku (sempre a versão mais nova) e esforço de *low* a *max*.
+- **Codex**: os modelos e esforços da lista que o próprio Codex mantém em `~/.codex/models_cache.json`.
+- **Outro modelo…**: digite o nome completo, por exemplo `claude-opus-5-5`.
+- A escolha do prompt substitui a dos argumentos extras do projeto. No **▶ Usar** ela vale só para aquela execução,
+  a não ser que você marque *Salvar essas alterações no prompt guardado*.
+- Ela vale para **sessão nova**. Uma sessão aberta continua no modelo dela: trocar no meio da conversa (`/model`, `/effort`)
+  mudaria também o seu padrão no Claude Code. Por isso, se nenhuma sessão aberta serve, o app já deixa marcada a opção de abrir uma nova.
 
 <table>
 <tr>
@@ -280,6 +293,6 @@ Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 
 | `preload.js` | Ponte segura (`contextIsolation` + `sandbox`) entre a interface e o processo principal |
 | `pty-host.js` | Segura os terminais num processo separado (sobrevive ao reiniciar o app) |
 | `mcp-server.js` | Servidor MCP (`listar_projetos`, `listar_prompts`, `adicionar_prompts`) usado pelo Claude Code / Codex |
-| `test/` | Testes dos avisos das sessões (`npm test`) |
+| `test/` | Testes dos avisos das sessões e da escolha de modelo/esforço (`npm test`) |
 | `launcher.js` | Repassa o prompt intacto quando abre no Windows Terminal |
 | `renderer/` | Interface (HTML/CSS/JS + xterm.js) |

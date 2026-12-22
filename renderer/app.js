@@ -70,10 +70,12 @@ const FILTERS = [
   { id: 'todos', label: 'Todos', test: () => true },
 ];
 const AGENTS = { claude: 'Claude', codex: 'Codex' };
+const CHOICE_NONE = { model: '', effort: '' };
 
 // ============================================================ estado
 let state = null;
 let bins = {};
+let codexModels = []; // [{ id, label, efforts }]
 const ui = { filter: 'ativos', source: 'todos', search: '', activeByProject: {} };
 const sessions = new Map(); // ptyId -> sessão
 const pendingData = new Map(); // dados que chegaram antes da sessão ser registrada
@@ -297,7 +299,7 @@ function renderPromptList() {
 function promptCard(p) {
   const lastRun = p.runs?.length ? p.runs[p.runs.length - 1] : null;
   const meta = lastRun
-    ? `usado ${p.runs.length}× · último ${fmtDate(lastRun.at)} (${AGENTS[lastRun.agent] || lastRun.agent})`
+    ? `usado ${p.runs.length}× · último ${fmtDate(lastRun.at)} (${[AGENTS[lastRun.agent] || lastRun.agent, Models.choiceText(lastRun)].filter(Boolean).join(' · ')})`
     : `criado ${fmtDate(p.createdAt)}`;
   const card = h('li', {
     class: `card st-${p.status}` + (isAI(p) ? ' ia' : ''),
@@ -309,7 +311,7 @@ function promptCard(p) {
       h('span', { class: 'drag', title: 'Arraste para reordenar' }, '⋮⋮'),
       h('span', { class: 'card-title' }, p.title || '(sem título)'),
       isAI(p) ? h('span', { class: 'ai-badge', title: aiTooltip(p) }, p.ai?.editado ? '✨ IA · editado' : '✨ IA') : null,
-      p.agent ? h('span', { class: 'agent-badge' }, AGENTS[p.agent]) : null,
+      p.agent ? h('span', { class: 'agent-badge', title: 'Agente, modelo e esforço deste prompt' }, [AGENTS[p.agent], Models.choiceText(p)].filter(Boolean).join(' · ')) : null,
       h('button', { class: `chip st-${p.status}`, title: 'Mudar status', onclick: (e) => statusMenu(e, p) }, ST[p.status].label),
     ),
     p.note ? h('div', { class: 'card-note' + (p.status === 'espera' ? '' : ' neutral') }, h('span', null, p.status === 'espera' ? '⏳' : '📝'), h('span', null, p.note)) : null,
@@ -318,7 +320,7 @@ function promptCard(p) {
       h('span', { class: 'card-meta' }, meta),
       h('div', { class: 'card-actions' },
         h('button', { title: 'Mais ações', onclick: (e) => cardMenu(e, p) }, '⋯'),
-        h('button', { class: 'use', title: 'Escolher onde rodar (Shift+clique: manda direto para a sessão ativa)', onclick: (e) => e.shiftKey ? quickUse(p) : runPrompt(p) }, '▶ Usar'),
+        h('button', { class: 'use', title: 'Escolher onde rodar (Shift+clique: manda direto para a sessão aberta com o modelo e o esforço deste prompt, ou abre uma nova)', onclick: (e) => e.shiftKey ? quickUse(p) : runPrompt(p) }, '▶ Usar'),
       ),
     ),
   );
@@ -432,6 +434,62 @@ function statusPicker(initial) {
   return { el: wrap, get value() { return value; } };
 }
 
+// ------------------------------------------------------------ modelo e esforço
+// Dois campos que acompanham o agente escolhido. Cada agente lembra a própria escolha,
+// então trocar de agente e voltar não perde nada.
+const OTHER_MODEL = '__outro';
+function modelPicker({ proj, agent, initial = CHOICE_NONE, onChange = () => {} }) {
+  const mem = { [agent]: { model: initial.model || '', effort: initial.effort || '' } };
+  let typing = false; // "Outro modelo…" escolhido
+  const modelSel = h('select');
+  const custom = h('input', { type: 'text', class: 'model-custom', placeholder: 'nome completo do modelo' });
+  const effortSel = h('select');
+  const cur = () => (mem[agent] = mem[agent] || { ...CHOICE_NONE });
+  const draw = () => {
+    const c = cur();
+    const models = Models.modelsFor(agent, codexModels);
+    const def = Models.splitArgs(agent, projectArgs(proj, agent));
+    const other = typing || (!!c.model && !models.some(m => m.id === c.model));
+    const efforts = Models.effortsFor(agent, c.model, codexModels);
+    const defLabel = (v) => (v ? `Padrão do projeto (${v})` : `Padrão do ${AGENTS[agent]}`);
+    setKids(modelSel, h('option', { value: '' }, defLabel(def.model)),
+      models.map(m => h('option', { value: m.id }, m.label)),
+      h('option', { value: OTHER_MODEL }, 'Outro modelo…'));
+    modelSel.value = other ? OTHER_MODEL : c.model;
+    custom.classList.toggle('hidden', !other);
+    if (other && custom.value.trim() !== c.model) custom.value = c.model;
+    // um esforço guardado que saiu da lista continua aparecendo, para não mudar sozinho
+    setKids(effortSel, h('option', { value: '' }, defLabel(def.effort)),
+      [...efforts, ...(c.effort && !efforts.includes(c.effort) ? [c.effort] : [])].map(e => h('option', { value: e }, Models.effortLabel(e))));
+    effortSel.value = c.effort;
+  };
+  // ao trocar de modelo, larga um esforço que o novo não aceita
+  const dropBadEffort = () => { const c = cur(); if (c.effort && !Models.effortsFor(agent, c.model, codexModels).includes(c.effort)) c.effort = ''; };
+  modelSel.onchange = () => {
+    typing = modelSel.value === OTHER_MODEL;
+    cur().model = typing ? '' : modelSel.value;
+    if (typing) custom.value = ''; else dropBadEffort();
+    draw(); onChange();
+    if (typing) custom.focus();
+  };
+  custom.oninput = () => { typing = true; cur().model = custom.value.trim(); onChange(); };
+  effortSel.onchange = () => { cur().effort = effortSel.value; onChange(); };
+  draw();
+  // a lista do Codex pode ter mudado desde que o app abriu
+  api.codexModels().then(l => { if (JSON.stringify(l) !== JSON.stringify(codexModels)) { codexModels = l; draw(); } }).catch(() => {});
+  return {
+    modelEl: h('div', null, modelSel, custom), effortEl: effortSel,
+    setAgent: (a) => { if (a === agent) return; agent = a; typing = false; custom.value = ''; draw(); },
+    get value() { return { ...cur() }; },
+    // mensagem de erro, ou null se está tudo certo
+    error: () => {
+      const { model } = cur();
+      if (typing && !model) return 'Digite o nome do modelo ou escolha “Padrão”';
+      return model && !Models.validModel(model) ? `“${model}” não parece um nome de modelo` : null;
+    },
+  };
+}
+
 // ------------------------------------------------------------ prompt: editar/criar
 // ------------------------------------------------------------ inserir caminho de arquivo/pasta no prompt
 // dentro do projeto vira caminho relativo (loja/models.py); fora dele, o caminho completo
@@ -501,7 +559,7 @@ function nextAltNumber(proj) {
 function editPrompt(p) {
   const proj = currentProject();
   const isNew = !p;
-  const draft = p ? { ...p } : { title: '', body: '', note: '', status: 'pronto', agent: '' };
+  const draft = p ? { ...p } : { title: '', body: '', note: '', status: 'pronto', agent: '', model: '', effort: '' };
   const title = h('input', { type: 'text', value: draft.title, placeholder: `Vazio = Alteração #${nextAltNumber(proj)}` });
   const body = h('textarea', { class: 'mono', rows: 12, value: draft.body, placeholder: 'O prompt que será enviado ao Claude / Codex…' });
   const note = h('textarea', { rows: 2, value: draft.note || '', placeholder: 'Ex.: só rodar depois de migrar o banco para Postgres / depois do PR #12' });
@@ -511,6 +569,11 @@ function editPrompt(p) {
     h('option', { value: 'claude', selected: draft.agent === 'claude' }, 'Claude Code'),
     h('option', { value: 'codex', selected: draft.agent === 'codex' }, 'Codex'),
   );
+  const agentNow = () => agent.value || proj.defaultAgent || 'claude';
+  const pick = modelPicker({ proj, agent: agentNow(), initial: draft });
+  agent.addEventListener('change', () => pick.setAgent(agentNow()));
+  // o modelo é de um agente específico: com modelo/esforço escolhido, o prompt fica preso ao agente
+  const runWith = () => { const c = pick.value; return { agent: Models.choiceText(c) ? agentNow() : agent.value, ...c }; };
   const noteLabel = h('label', null, 'Quando usar / o que precisa mudar antes');
   const syncNoteLabel = () => {
     noteLabel.textContent = status.value === 'espera' ? 'Aguardando o quê? (aparece em destaque no card)' : 'Quando usar / observações (opcional)';
@@ -518,23 +581,26 @@ function editPrompt(p) {
   status.el.addEventListener('change', syncNoteLabel);
   syncNoteLabel();
 
-  const dirty = () => title.value !== draft.title || body.value !== draft.body || note.value !== (draft.note || '') || status.value !== draft.status || agent.value !== (draft.agent || '');
+  const dirty = () => title.value !== draft.title || body.value !== draft.body || note.value !== (draft.note || '') || status.value !== draft.status || agent.value !== (draft.agent || '')
+    || pick.value.model !== (draft.model || '') || pick.value.effort !== (draft.effort || '');
   const doSave = () => {
-    if (!body.value.trim()) { toast('O prompt está vazio', true); body.focus(); return; }
+    if (!body.value.trim()) { toast('O prompt está vazio', true); body.focus(); return false; }
+    if (pick.error()) { toast(pick.error(), true); return false; }
     let t = title.value.trim();
     if (!t) { const n = nextAltNumber(proj); proj.altSeq = n; t = `Alteração #${n}`; }
     if (isNew) {
       const ps = projectPrompts(proj.id);
       state.prompts.push({
         id: uid(), projectId: proj.id, title: t, body: body.value, note: note.value.trim(), status: status.value,
-        agent: agent.value, order: ps.length ? Math.min(...ps.map(x => x.order)) - 1 : 0, createdAt: now(), updatedAt: now(), runs: [],
+        ...runWith(), order: ps.length ? Math.min(...ps.map(x => x.order)) - 1 : 0, createdAt: now(), updatedAt: now(), runs: [],
       });
     } else {
       if (isAI(p) && body.value !== p.body) p.ai = { ...(p.ai || {}), editado: true };
-      Object.assign(p, { title: t, body: body.value, note: note.value.trim(), status: status.value, agent: agent.value, updatedAt: now() });
+      Object.assign(p, { title: t, body: body.value, note: note.value.trim(), status: status.value, ...runWith(), updatedAt: now() });
     }
     save(); m.close(); renderAll();
     toast(isNew ? 'Prompt salvo' : 'Alterações salvas');
+    return true;
   };
   const askClose = async () => {
     if (!dirty() || await api.confirm({ message: 'Descartar as alterações?', ok: 'Descartar' })) m.close();
@@ -555,9 +621,10 @@ function editPrompt(p) {
       h('label', null, 'Status'), status.el,
       noteLabel, note,
       promptLabel('Prompt', body, proj), body,
-      h('div', { class: 'row', style: { marginTop: '4px' } },
+      h('div', { class: 'row3 even', style: { marginTop: '4px' } },
         h('div', null, h('label', null, 'Rodar com'), agent),
-        h('div'),
+        h('div', null, h('label', null, 'Modelo'), pick.modelEl),
+        h('div', null, h('label', null, 'Esforço'), pick.effortEl),
       ),
     ],
     foot: [
@@ -565,7 +632,7 @@ function editPrompt(p) {
       h('span', { class: 'spacer' }),
       h('span', { class: 'hint' }, h('span', { class: 'kbd' }, 'Ctrl+S'), ' salvar'),
       h('button', { onclick: askClose }, 'Cancelar'),
-      !isNew ? h('button', { onclick: () => { doSave(); const fresh = state.prompts.find(x => x.id === p.id); if (fresh) runPrompt(fresh); } }, 'Salvar e usar ▶') : null,
+      !isNew ? h('button', { onclick: () => { if (!doSave()) return; const fresh = state.prompts.find(x => x.id === p.id); if (fresh) runPrompt(fresh); } }, 'Salvar e usar ▶') : null,
       h('button', { class: 'primary', onclick: doSave }, 'Salvar'),
     ],
   });
@@ -600,31 +667,50 @@ function liveSessionsOf(projectId) {
   return [...sessions.values()].filter(s => s.projectId === projectId && s.alive && (s.kind === 'claude' || s.kind === 'codex'));
 }
 
+// sessão aberta que já está no modelo e esforço pedidos (a ativa tem preferência)
+function fittingSession(live, activeId, agent, choice) {
+  const ok = live.filter(s => Models.sessionFits(s, agent, choice));
+  return ok.find(s => s.id === activeId) || ok[0] || null;
+}
+
 function runPrompt(p) {
   const proj = state.projects.find(x => x.id === p.projectId);
   const live = liveSessionsOf(proj.id);
   const activeId = ui.activeByProject[proj.id];
   let agent = p.agent || proj.defaultAgent || 'claude';
-  // destino padrão: sessão ativa do projeto, senão nova sessão integrada
-  let dest = live.find(s => s.id === activeId) ? `s:${activeId}` : (live[0] ? `s:${live[0].id}` : 'new');
+  const pick = modelPicker({ proj, agent, initial: p, onChange: () => choiceChanged() });
+  // destino padrão: uma sessão aberta com o mesmo modelo e esforço (a ativa primeiro), senão uma nova
+  const defaultDest = () => { const s = !pick.error() && fittingSession(live, activeId, agent, pick.value); return s ? `s:${s.id}` : 'new'; };
+  let dest = defaultDest(), destPicked = false;
 
   const text = h('textarea', { class: 'mono', rows: 10, value: p.body });
   const markUsed = h('input', { type: 'checkbox', checked: !!state.settings.markUsed });
   const saveEdits = h('input', { type: 'checkbox' });
   const saveEditsLabel = h('label', { class: 'check hidden' }, saveEdits, 'Salvar essas alterações no prompt guardado');
-  text.addEventListener('input', () => saveEditsLabel.classList.toggle('hidden', text.value === p.body));
+  const choiceEdited = () => agent !== (p.agent || proj.defaultAgent || 'claude') || pick.value.model !== (p.model || '') || pick.value.effort !== (p.effort || '');
+  const syncSaveEdits = () => saveEditsLabel.classList.toggle('hidden', text.value === p.body && !choiceEdited());
+  text.addEventListener('input', syncSaveEdits);
 
   const agentSeg = h('div', { class: 'tabs' });
   const destList = h('div', { class: 'dest-list' });
+  // trocou agente, modelo ou esforço: a sessão aberta que estava marcada pode não servir mais
+  const choiceChanged = () => {
+    if (!destPicked || dest.startsWith('s:')) { dest = defaultDest(); destPicked = false; }
+    drawDest(); syncSaveEdits();
+  };
   const drawAgent = () => agentSeg.replaceChildren(...Object.entries(AGENTS).map(([id, label]) =>
-    h('button', { class: agent === id ? 'active' : '', onclick: () => { agent = id; drawAgent(); drawDest(); } }, label)));
-  const destItem = (id, title, sub) => h('label', { class: 'dest' + (dest === id ? ' on' : ''), onclick: () => { dest = id; drawDest(); } },
+    h('button', { class: agent === id ? 'active' : '', onclick: () => { agent = id; pick.setAgent(id); drawAgent(); choiceChanged(); } }, label)));
+  const destItem = (id, title, sub) => h('label', { class: 'dest' + (dest === id ? ' on' : ''), onclick: () => { dest = id; destPicked = true; drawDest(); } },
     h('input', { type: 'radio', name: 'dest', checked: dest === id }),
     h('div', null, h('div', { class: 'd-title' }, title), sub ? h('div', { class: 'd-sub' }, sub) : null));
+  const withChoice = () => { const t = Models.choiceText(pick.value); return AGENTS[agent] + (t ? ` (${t})` : ''); };
+  const openedWith = (s) => `${AGENTS[s.kind]}, aberta com ${Models.choiceText(s) || 'o modelo e o esforço padrão'}`;
   const drawDest = () => destList.replaceChildren(
-    ...live.map(s => destItem(`s:${s.id}`, `Enviar para a sessão aberta: ${s.title}`, `${AGENTS[s.kind]} — o prompt é colado e enviado na conversa que já está rodando`)),
-    ...live.map(s => destItem(`r:${s.id}`, `Nova sessão do ${AGENTS[agent]} no lugar de: ${s.title}`, 'Fecha essa sessão (encerra o que está rodando nela) e abre outra, limpa, já com este prompt')),
-    destItem('new', `Nova sessão do ${AGENTS[agent]} aqui no app`, `Abre uma aba de terminal na pasta do projeto já com este prompt`),
+    ...live.map(s => destItem(`s:${s.id}`, `Enviar para a sessão aberta: ${s.title}`, !pick.error() && Models.sessionFits(s, agent, pick.value)
+      ? `${openedWith(s)} — o prompt é colado e enviado na conversa que já está rodando`
+      : `${openedWith(s)} — a conversa continua assim: a escolha acima só vale para sessão nova`)),
+    ...live.map(s => destItem(`r:${s.id}`, `Nova sessão do ${withChoice()} no lugar de: ${s.title}`, 'Fecha essa sessão (encerra o que está rodando nela) e abre outra, limpa, já com este prompt')),
+    destItem('new', `Nova sessão do ${withChoice()} aqui no app`, `Abre uma aba de terminal na pasta do projeto já com este prompt`),
     destItem('copy', 'Só copiar o texto', 'Para colar onde você quiser'),
   );
   drawAgent(); drawDest();
@@ -638,30 +724,36 @@ function runPrompt(p) {
   const go = async () => {
     const body = text.value;
     if (!body.trim()) { toast('O prompt está vazio', true); return; }
+    if (pick.error() && (!/^(s:|copy)/.test(dest) || saveEdits.checked)) { toast(pick.error(), true); return; }
     try {
-      let usedAgent = agent;
+      const choice = pick.value;
+      let used = { agent, ...choice };
       if (dest.startsWith('s:')) {
         const s = sessions.get(Number(dest.slice(2)));
         if (!s || !s.alive) { toast('Essa sessão foi encerrada', true); return; }
-        usedAgent = s.kind;
+        used = { agent: s.kind, model: s.model || '', effort: s.effort || '' };
         sendToSession(s, body);
         activateSession(s.id);
       } else if (dest === 'new') {
-        await openSession({ project: proj, kind: agent, prompt: body, title: p.title });
+        await openSession({ project: proj, kind: agent, prompt: body, title: p.title, choice });
       } else if (dest.startsWith('r:')) {
         const old = sessions.get(Number(dest.slice(2)));
         if (old) await closeSession(old.id, true);
-        await openSession({ project: proj, kind: agent, prompt: body, title: p.title });
+        await openSession({ project: proj, kind: agent, prompt: body, title: p.title, choice });
       } else {
         await api.clipboardWrite(body);
         toast('Texto copiado');
       }
       if (dest !== 'copy') {
         p.runs = p.runs || [];
-        p.runs.push({ at: now(), agent: usedAgent, dest: dest.startsWith('s:') ? 'sessao' : dest.startsWith('r:') ? 'new' : dest });
+        p.runs.push({ at: now(), ...used, dest: dest.startsWith('s:') ? 'sessao' : dest.startsWith('r:') ? 'new' : dest });
       }
       if (markUsed.checked) p.status = 'usado';
       if (saveEdits.checked && body !== p.body) p.body = body;
+      if (saveEdits.checked && choiceEdited()) {
+        const fixed = Models.choiceText(choice) || agent !== (proj.defaultAgent || 'claude'); // tudo padrão: volta a seguir o projeto
+        Object.assign(p, { agent: fixed ? agent : '', ...choice });
+      }
       p.updatedAt = now();
       save(); m.close(); renderAll();
     } catch (e) {
@@ -676,10 +768,11 @@ function runPrompt(p) {
       warn,
       promptLabel('Texto que vai ser enviado (pode ajustar antes; por padrão o prompt guardado não muda)', text, proj), text,
       saveEditsLabel,
-      h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '14px' } },
-        h('label', { style: { margin: 0 } }, 'Onde rodar'),
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } }, h('span', { class: 'hint', style: { margin: 0 } }, 'Agente p/ nova sessão:'), agentSeg)),
-      h('div', { style: { marginTop: '8px' } }, destList),
+      h('div', { class: 'row3 even', style: { marginTop: '4px' } },
+        h('div', null, h('label', null, 'Rodar com'), agentSeg),
+        h('div', null, h('label', null, 'Modelo'), pick.modelEl),
+        h('div', null, h('label', null, 'Esforço'), pick.effortEl)),
+      h('label', null, 'Onde rodar'), destList,
       h('label', { class: 'check', style: { marginTop: '12px' } }, markUsed, 'Marcar como “Usado” depois de enviar'),
     ],
     foot: [
@@ -696,12 +789,14 @@ function runPrompt(p) {
 async function quickUse(p) {
   const proj = state.projects.find(x => x.id === p.projectId);
   const live = liveSessionsOf(proj.id);
-  const s = live.find(x => x.id === ui.activeByProject[proj.id]) || live[0];
+  const agent = p.agent || proj.defaultAgent || 'claude';
+  const choice = { model: p.model || '', effort: p.effort || '' };
+  const s = fittingSession(live, ui.activeByProject[proj.id], agent, choice);
   try {
     if (s) { sendToSession(s, p.body); activateSession(s.id); }
-    else await openSession({ project: proj, kind: p.agent || proj.defaultAgent || 'claude', prompt: p.body, title: p.title });
+    else await openSession({ project: proj, kind: agent, prompt: p.body, title: p.title, choice });
     p.runs = p.runs || [];
-    p.runs.push({ at: now(), agent: s ? s.kind : (p.agent || proj.defaultAgent || 'claude'), dest: s ? 'sessao' : 'new' });
+    p.runs.push({ at: now(), agent: s ? s.kind : agent, ...choice, dest: s ? 'sessao' : 'new' });
     if (state.settings.markUsed) p.status = 'usado';
     save(); renderAll();
   } catch (e) { toast(e.message, true); }
@@ -912,7 +1007,7 @@ const TERM_THEME = {
   brightMagenta: '#d48ee9', brightCyan: '#6cc9d4', brightWhite: '#ffffff',
 };
 
-async function openSession({ project, kind, prompt = null, title = null, extraArgs = [], django = null, ssh = null }) {
+async function openSession({ project, kind, prompt = null, title = null, extraArgs = [], django = null, ssh = null, choice = CHOICE_NONE }) {
   let bin, args, label, cwd = project.path;
   if (kind === 'shell') {
     // terminal do projeto, já com o venv ativado (se houver)
@@ -932,7 +1027,7 @@ async function openSession({ project, kind, prompt = null, title = null, extraAr
   } else {
     bin = binFor(kind);
     if (!bin) throw new Error(`Não encontrei o ${AGENTS[kind]}. Informe o caminho em ⚙ Configurações.`);
-    args = [...(await mcpArgsFor(kind)), ...projectArgs(project, kind), ...extraArgs];
+    args = [...(await mcpArgsFor(kind)), ...Models.applyChoice(kind, projectArgs(project, kind), choice), ...extraArgs];
     label = AGENTS[kind];
   }
   // a linha de comando do Windows tem limite (~32 mil caracteres); prompts gigantes vão por colagem
@@ -946,14 +1041,14 @@ async function openSession({ project, kind, prompt = null, title = null, extraAr
   const ui_ = mountTerm(kind);
   let res;
   try {
-    const meta = { projectId: project.id, kind, title: fullTitle, ...(django ? { port: django.port, host: django.host, path: django.path || '/', ready: false } : {}) };
+    const meta = { projectId: project.id, kind, title: fullTitle, model: choice.model, effort: choice.effort, ...(django ? { port: django.port, host: django.host, path: django.path || '/', ready: false } : {}) };
     res = await api.pty.create({ cwd, bin, args, cols: ui_.term.cols, rows: ui_.term.rows, meta });
   } catch (e) {
     ui_.term.dispose(); ui_.pane.remove(); renderTerminals();
     throw new Error(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
   }
   const s = registerSession(ui_, {
-    id: res.id, projectId: project.id, kind, alive: true, title: fullTitle, seen: 0,
+    id: res.id, projectId: project.id, kind, alive: true, title: fullTitle, seen: 0, model: choice.model, effort: choice.effort,
     ...(django ? { port: django.port, host: django.host, path: django.path || '/', ready: false, tail: '' } : {}),
     ...(ssh ? { sshPass: ssh.pass || null, tail: '' } : {}),
   });
@@ -1047,7 +1142,7 @@ async function restoreSessions() {
     if (sessions.has(it.id) || !state.projects.find(p => p.id === m.projectId)) continue;
     const ui_ = mountTerm(m.kind);
     const s = registerSession(ui_, {
-      id: it.id, projectId: m.projectId, kind: m.kind, alive: it.alive, title: m.title || m.kind, seen: it.end,
+      id: it.id, projectId: m.projectId, kind: m.kind, alive: it.alive, title: m.title || m.kind, seen: it.end, model: m.model || '', effort: m.effort || '',
       ...(m.kind === 'django' ? { port: m.port, host: m.host, path: m.path || '/', ready: !!m.ready, tail: '' } : {}),
     }, it.buf);
     if (!it.alive) s.term.write(exitMessage(s, it.code));
@@ -1093,7 +1188,7 @@ function restartApp() {
   save();
   setTimeout(() => api.app.restart(), 350);
 }
-const CODE_NAMES = { 'main.js': 'processo principal', 'preload.js': 'ponte', 'pty-host.js': 'terminais', 'renderer/index.html': 'tela', 'renderer/asking.js': 'tela', 'renderer/app.js': 'tela', 'renderer/styles.css': 'visual' };
+const CODE_NAMES = { 'main.js': 'processo principal', 'preload.js': 'ponte', 'pty-host.js': 'terminais', 'renderer/index.html': 'tela', 'renderer/asking.js': 'tela', 'renderer/models.js': 'tela', 'renderer/app.js': 'tela', 'renderer/styles.css': 'visual' };
 let appUpdated = false;   // aviso visível: o código mudou e o Claude já terminou a tarefa
 let codeFiles = [];       // arquivos do app que mudaram desde que ele abriu
 // o Claude/Codex ainda está mexendo no próprio app (rodando, agente, ou parado pedindo permissão)
@@ -1167,7 +1262,7 @@ function renderTerminals() {
   const actTip = (s) => (s.busy ? ' — rodando…' : s.asking || s.attn === 'wait' ? ' — precisa de você' : s.bgAgents ? ` — rodando ${s.bgAgents} agente${s.bgAgents > 1 ? 's' : ''}${s.bgAgentNames?.length ? ': ' + s.bgAgentNames.join(', ') : ''}…` : s.attn === 'done' ? ' — terminou' : '');
   $('#term-tabs').replaceChildren(...mine.map(s => h('div', {
     class: `ttab ${s.kind}` + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead') + (s.busy ? ' busy' : s.asking || s.attn === 'wait' ? ' attn-wait' : s.bgAgents ? ' agent' : s.attn ? ' attn-' + s.attn : ''),
-    title: s.alive ? s.title + actTip(s) : s.title + ' (encerrada)',
+    title: s.alive ? s.title + (Models.choiceText(s) ? ` (${Models.choiceText(s)})` : '') + actTip(s) : s.title + ' (encerrada)',
     onclick: () => activateSession(s.id),
     onauxclick: (e) => { if (e.button === 1) closeSession(s.id); },
   }, h('span', { class: 'dot' }), h('span', { class: 'ttl' }, s.title),
@@ -2394,6 +2489,7 @@ function renderAll() {
   state.settings = { ...defaultState().settings, ...(state.settings || {}) };
   if (!state.projects.find(p => p.id === state.currentProjectId)) state.currentProjectId = state.projects[0]?.id || null;
   bins = await api.detectBins();
+  codexModels = await api.codexModels().catch(() => []);
 
   $('#btn-add-project').onclick = () => editProject(null);
   $('#btn-add-project-2').onclick = () => editProject(null);

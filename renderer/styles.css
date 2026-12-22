@@ -197,6 +197,9 @@ label.check { display: flex; align-items: center; gap: 8px; color: var(--text); 
 .modal-foot .spacer { flex: 1; }
 .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .row3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; }
+.row3.even { grid-template-columns: 1fr 1fr 1fr; align-items: start; }
+.row3.even .tabs button { flex: 1; padding: 5px 7px; }
+.model-custom { margin-top: 6px; font-family: var(--mono); font-size: 12px; }
 .path-pick { display: flex; gap: 6px; }
 .path-pick input { font-family: var(--mono); font-size: 12px; }
 .status-pick { display: flex; gap: 6px; flex-wrap: wrap; }

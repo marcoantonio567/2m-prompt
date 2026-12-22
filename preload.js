@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('api', {
   loadState: () => ipcRenderer.invoke('state:load'),
   saveState: (s) => ipcRenderer.invoke('state:save', s),
   detectBins: () => ipcRenderer.invoke('bins:detect'),
+  codexModels: () => ipcRenderer.invoke('codex:models'),
   pickFolder: (cur) => ipcRenderer.invoke('dialog:pickFolder', cur),
   pickFile: (cur) => ipcRenderer.invoke('dialog:pickFile', cur),
   pickPaths: (kind, cur) => ipcRenderer.invoke('dialog:pickPaths', kind, cur),

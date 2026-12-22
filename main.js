@@ -69,6 +69,17 @@ function detectBins() {
   return detected;
 }
 
+// modelos do Codex e os esforços que cada um aceita: o próprio Codex guarda a lista em cache
+ipcMain.handle('codex:models', () => {
+  try {
+    const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+    const { models } = JSON.parse(fs.readFileSync(path.join(home, 'models_cache.json'), 'utf8'));
+    return models.filter(m => m.slug && m.visibility === 'list')
+      .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
+      .map(m => ({ id: m.slug, label: m.display_name || m.slug, efforts: (m.supported_reasoning_levels || []).map(l => l.effort).filter(Boolean) }));
+  } catch { return []; }
+});
+
 function cleanEnv() {
   const env = { ...process.env };
   // variáveis que não devem vazar para as sessões filhas
@@ -222,7 +233,7 @@ ipcMain.on('pty:kill', (_e, id) => { liveIds.delete(id); hostSend('kill', { id }
 
 // ---------------------------------------------------------------- reiniciar / atualização do código do app
 // arquivos que só valem depois de reiniciar o app (mcp-server.js e launcher.js já valem na próxima sessão)
-const CODE_FILES = ['main.js', 'preload.js', 'pty-host.js', 'renderer/index.html', 'renderer/asking.js', 'renderer/app.js', 'renderer/styles.css'];
+const CODE_FILES = ['main.js', 'preload.js', 'pty-host.js', 'renderer/index.html', 'renderer/asking.js', 'renderer/models.js', 'renderer/app.js', 'renderer/styles.css'];
 const codeHashes = {};
 for (const f of CODE_FILES) codeHashes[f] = fileHash(path.join(__dirname, f));
 const changedCode = () => CODE_FILES.filter(f => fileHash(path.join(__dirname, f)) !== codeHashes[f]);
