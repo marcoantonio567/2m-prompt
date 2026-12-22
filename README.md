@@ -250,6 +250,8 @@ O assistente (Claude Code) vê a tela, usa mouse e teclado e também os conector
 - **Voz**: a fala vira texto no próprio computador, sem internet e sem depender do ditado do Windows. No primeiro uso o app baixa o modelo (cerca de 670 MB, em `%APPDATA%\2M Prompt\assistente-voz`).
   Com o microfone ligado, ele usa por volta de 1 GB de memória. O texto sai 1 a 3 segundos depois que você para de falar; para interromper, “pare agora” é mais certeiro que só “pare”.
   Se o reconhecimento local não abrir, o app avisa e usa o do Windows (*Privacidade → Fala → Reconhecimento de fala online*), que envia o áudio à Microsoft.
+- **Voz das respostas**: voz neural em português do Brasil, gerada no próprio computador: grátis, sem conta e sem enviar o texto. No primeiro uso o app baixa o modelo (145 MB, em `%APPDATA%\2M Prompt\assistente-fala`); durante a sessão ela usa perto de 400 MB de memória.
+  Enquanto baixa, ou se ela falhar ou demorar demais, quem fala é a voz instalada no Windows. O botão **🔊** do painel desliga a fala. Para trocar de voz, mude `SPEAKER` em `assistant/voice-local.js`.
 - **Privacidade**: durante a sessão, capturas da tela vão para o Claude e o áudio do microfone fica no computador (salvo na reserva do Windows, acima). O painel e as mensagens não aparecem nas capturas.
 - **Limites**: janelas abertas como administrador e a tela do UAC não podem ser controladas. A confirmação se baseia no nome do botão e no aviso da própria IA: acompanhe tarefas delicadas.
 - Botão direito no botão: abrir o 2M Prompt, ocultar ou sair. O modelo e a exibição ficam em ⚙ Configurações.
@@ -301,7 +303,7 @@ O assistente (Claude Code) vê a tela, usa mouse e teclado e também os conector
 | `preload.js` | Ponte segura (`contextIsolation` + `sandbox`) entre a interface e o processo principal |
 | `pty-host.js` | Segura os terminais num processo separado (sobrevive ao reiniciar o app) |
 | `mcp-server.js` | Servidor MCP (`listar_projetos`, `listar_prompts`, `adicionar_prompts`) usado pelo Claude Code / Codex |
-| `assistant/` | Assistente do computador: janela flutuante, mensagens na tela (`messages.js`), reconhecimento de voz local (`speech-local.js`, com [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) e o modelo [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) da NVIDIA, CC BY 4.0), sessão do Claude, regras de confirmação (`gate.js`) e auxiliar do Windows (`helper.cs`, compilado no primeiro uso com o `csc.exe` do Windows) |
+| `assistant/` | Assistente do computador: janela flutuante, mensagens na tela (`messages.js`), reconhecimento de voz local (`speech-local.js`, com [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) e o modelo [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) da NVIDIA, CC BY 4.0), voz das respostas (`voice.js`, `voice-local.js` e `voice-text.js`, com o modelo [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) da Supertone, licença OpenRAIL-M), sessão do Claude, regras de confirmação (`gate.js`) e auxiliar do Windows (`helper.cs`, compilado no primeiro uso com o `csc.exe` do Windows) |
 | `test/` | Testes do assistente e dos avisos das sessões (`npm test`) |
 | `launcher.js` | Repassa o prompt intacto quando abre no Windows Terminal |
 | `renderer/` | Interface (HTML/CSS/JS + xterm.js) |

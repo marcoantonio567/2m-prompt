@@ -18,32 +18,72 @@ function add(kind, text) {
   return el;
 }
 
-// ------------------------------------------------------------ voz do assistente (vozes instaladas no Windows)
-let talking = 0, quiet = null, round = 0, limit = 0, watchdog = null;
-function setTalking(n) {
-  talking = Math.max(0, n);
+// ------------------------------------------------------------ voz do assistente
+// Cada frase é pedida à voz natural (gerada no computador); se ela não puder, fala a voz instalada no Windows.
+let quiet = null, round = 0, line = [], playing = false, audio = null, source = null;
+function setTalking(on) {
   clearTimeout(quiet);
-  if (talking) act('speaking', true);
+  if (on) act('speaking', true);
   else quiet = setTimeout(() => act('speaking', false), 700); // espera o eco sumir antes de voltar a ouvir
 }
 function say(text) {
   if (!speak || state === 'parada') return;
+  const reply = { windows: false };
+  for (const part of voiceText.dividir(text)) line.push({ text: part, reply, sound: act('voice', part).catch(() => null) });
+  playLine();
+}
+async function playLine() {
+  if (playing || !line.length) return;
+  playing = true;
+  const mine = round; // muda quando a fala é calada: o que sobrou desta volta não conta mais
+  while (line.length) {
+    const { text, reply, sound } = line.shift();
+    const s = reply.windows ? null : await sound;
+    if (mine !== round) return;
+    setTalking(true); // só agora: enquanto a frase é gerada, o microfone continua valendo
+    if (!s || !await playSound(s)) { if (mine !== round) return; reply.windows = true; await windowsSay(text); } // a resposta não troca de voz duas vezes
+    if (mine !== round) return;
+  }
+  playing = false;
+  setTalking(false);
+  if (audio) audio.suspend();
+}
+// devolve false se o som não pôde ser tocado
+async function playSound({ rate, pcm }) {
+  try {
+    const mine = round, n = pcm.byteLength >> 1, view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    audio = audio || new AudioContext();
+    await within(audio.resume(), 2000);
+    if (mine !== round) return true;
+    if (audio.state !== 'running') return false;
+    const buf = audio.createBuffer(1, n, rate), ch = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) ch[i] = view.getInt16(i * 2, true) / 32768;
+    const src = source = audio.createBufferSource();
+    src.buffer = buf; src.connect(audio.destination);
+    await within(new Promise((done) => { src.onended = done; src.start(); }), n / rate * 1000 + 2000);
+    if (source === src) source = null; // uma fala já calada não apaga a seguinte
+    return true;
+  } catch { return false; }
+}
+async function windowsSay(text) {
   const u = new SpeechSynthesisUtterance(text);
   const voices = speechSynthesis.getVoices().filter(v => v.lang.toLowerCase().startsWith('pt'));
   u.voice = voices.find(v => v.localService) || voices[0] || null;
   u.lang = 'pt-BR'; u.rate = 1.15;
-  const mine = round; // avisos de falas já caladas não contam
-  let ended = false;
-  const end = () => { if (!ended && mine === round) { ended = true; setTalking(talking - 1); } };
-  u.onend = end; u.onerror = end;
-  setTalking(talking + 1);
-  speechSynthesis.speak(u);
-  // se o Windows não avisar que a fala acabou, o microfone não pode ficar ignorado para sempre
-  limit = Math.max(limit, Date.now()) + 4000 + text.length * 120;
-  clearTimeout(watchdog);
-  watchdog = setTimeout(hush, limit - Date.now());
+  const mine = round;
+  const ended = await within(new Promise((done) => { u.onend = u.onerror = () => done(true); speechSynthesis.speak(u); }), 4000 + text.length * 120);
+  if (!ended && mine === round) speechSynthesis.cancel();
 }
-function hush() { round++; limit = 0; clearTimeout(watchdog); speechSynthesis.cancel(); setTalking(0); }
+// se o fim da fala não for avisado, o microfone não pode ficar ignorado para sempre
+const within = (p, ms) => { let t; return Promise.race([p, new Promise((r) => { t = setTimeout(r, ms); })]).finally(() => clearTimeout(t)); };
+function hush() {
+  round++; line = []; playing = false;
+  act('voiceHush');
+  if (source) { try { source.stop(); } catch {} source = null; }
+  if (audio) audio.suspend(); // solta o dispositivo de som
+  speechSynthesis.cancel();
+  setTalking(false);
+}
 speechSynthesis.getVoices(); // o Chromium só carrega a lista depois do primeiro pedido
 
 // ------------------------------------------------------------ estado

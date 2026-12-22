@@ -6,6 +6,8 @@ const fs = require('fs');
 const { Session } = require('./session');
 const { Messages, fromEvent, place } = require('./messages');
 const { createCursor } = require('./cursor');
+const { Voice } = require('./voice');
+const helper = require('./helper');
 
 const STOP_KEY = 'Control+Alt+P';
 const SIZES = { botao: [72, 72], ativo: [124, 72], trabalhando: [232, 72], painel: [372, 500] };
@@ -177,6 +179,12 @@ async function resolve(target) {
   return { label: item.label, open: () => openPath(item.full) };
 }
 
+// ---------------------------------------------------------------- voz das respostas
+const voice = new Voice({
+  open: (handlers) => helper.startLocalVoice(path.join(app.getPath('userData'), 'assistente-fala'), handlers),
+  note: (text) => { const ev = { type: 'log', kind: 'aviso', text }; send(ev); announce(ev); },
+});
+
 // ---------------------------------------------------------------- sessão
 function startSession() {
   if (session && session.active) return;
@@ -205,12 +213,14 @@ function startSession() {
         layout();
         if (ev.state !== 'trabalhando') cursor.hide(ev.state === 'parada' ? 0 : undefined);
       }
+      if (ev.type === 'stopped') voice.stop();
       if (ev.type === 'stopped') { globalShortcut.unregister(STOP_KEY); if (ev.reason && !open) setOpen(true); }
       send(ev);
       announce(ev);
     },
   });
   if (!globalShortcut.register(STOP_KEY, () => session && session.stop())) send({ type: 'log', kind: 'aviso', text: 'O atalho Ctrl+Alt+P já está em uso por outro programa. Use os botões Interromper e Encerrar.' });
+  if (cfg.speak) voice.start();
   session.start({ mic: true });
 }
 
@@ -223,7 +233,10 @@ const actions = {
   text: (t) => { setFocusable(false); if (session) session.say(String(t).slice(0, 8000)); },
   approve: (id, ok) => session && session.answer(id, ok === true),
   speaking: (on) => { if (session) session.speaking = !!on; },
-  speak: (on) => { cfg.speak = !!on; saveCfg(); },
+  // o som de uma frase, ou null para a janela usar a voz do Windows
+  voice: (text) => (cfg.speak ? voice.say(String(text).slice(0, 500)) : null),
+  voiceHush: () => voice.hush(),
+  speak: (on) => { cfg.speak = !!on; saveCfg(); if (!cfg.speak) voice.stop(); else if (session && session.active) voice.start(); },
   open: (v) => setOpen(!!v),
   focus: () => setFocusable(true),
   speechSettings: (code) => shell.openExternal(code === 'microfone' ? 'ms-settings:privacy-microphone' : 'ms-settings:privacy-speech'),

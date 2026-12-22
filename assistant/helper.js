@@ -36,6 +36,10 @@ const start = (exe, mode, on) => connect(spawn(exe, [mode], { windowsHide: true,
 const startLocalSpeech = (exe, modelDir, on) => connect(spawn(process.execPath, [path.join(__dirname, 'speech-local.js'), modelDir, exe, 'mic'],
   { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }), on);
 
+// voz natural das respostas: outro processo à parte
+const startLocalVoice = (modelDir, on) => connect(spawn(process.execPath, [path.join(__dirname, 'voice-local.js'), modelDir],
+  { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }), on);
+
 function connect(p, { onEvent = () => {}, onExit = () => {} } = {}) {
   const pending = new Map();
   let rid = 0, buf = '', dead = false;
@@ -74,4 +78,4 @@ function connect(p, { onEvent = () => {}, onExit = () => {} } = {}) {
   };
 }
 
-module.exports = { build, start, startLocalSpeech };
+module.exports = { build, start, startLocalSpeech, startLocalVoice };
