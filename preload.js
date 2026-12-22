@@ -55,11 +55,6 @@ contextBridge.exposeInMainWorld('api', {
     mcpDisconnect: (which, bin) => ipcRenderer.invoke('mcp:disconnect', which, bin),
   },
 
-  assistant: {
-    getConfig: () => ipcRenderer.invoke('assistant:getConfig'),
-    setConfig: (c) => ipcRenderer.invoke('assistant:setConfig', c),
-  },
-
   nodeScripts: (dir) => ipcRenderer.invoke('node:scripts', dir),
   detectType: (dir) => ipcRenderer.invoke('project:detectType', dir),
 

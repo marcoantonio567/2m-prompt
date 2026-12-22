@@ -847,10 +847,6 @@ async function openSettings() {
   const font = h('input', { type: 'text', value: String(s.fontSize || 13) });
   const mark = h('input', { type: 'checkbox', checked: !!s.markUsed });
   const notify = h('input', { type: 'checkbox', checked: s.notifyDone !== false });
-  const asst = await api.assistant.getConfig();
-  const asstOn = h('input', { type: 'checkbox', checked: asst.enabled });
-  const asstModel = h('select', null, ...[['sonnet', 'Sonnet (mais rápido)'], ['opus', 'Opus (mais capaz)'], ['haiku', 'Haiku (mais leve)'], ['', 'Padrão da conta']]
-    .map(([v, t]) => h('option', { value: v, selected: v === asst.model }, t)));
   const dataPath = await api.dataPath();
   const m = openModal({
     title: 'Configurações', narrow: true,
@@ -860,9 +856,6 @@ async function openSettings() {
       h('div', { class: 'row' }, h('div', null, h('label', null, 'Fonte do terminal (px)'), font), h('div')),
       h('label', { class: 'check', style: { marginTop: '14px' } }, mark, 'Por padrão, marcar prompt como “Usado” ao executar'),
       h('label', { class: 'check' }, notify, 'Avisar (notificação do Windows) quando o Claude/Codex terminar ou precisar de mim'),
-      h('div', { class: 'section-title' }, '🎙 Assistente do computador'),
-      h('label', { class: 'check' }, asstOn, 'Mostrar o botão flutuante (continua na tela ao fechar esta janela)'),
-      h('label', null, 'Modelo do assistente (vale na próxima sessão)'), asstModel,
       h('div', { class: 'section-title' }, '✨ Integração com IA'),
       h('div', { class: 'hint' }, 'As sessões do Claude e do Codex abertas pelo 2M Prompt já conseguem salvar prompts aqui (marcados como “feitos por IA”). É só pedir, por exemplo:'),
       h('div', { class: 'ai-example' }, 'sugira 5 prompts para melhorar o cadastro de clientes e salve no 2M Prompt'),
@@ -882,7 +875,6 @@ async function openSettings() {
         s.notifyDone = notify.checked;
         for (const ss of sessions.values()) { ss.term.options.fontSize = s.fontSize; }
         fitActive();
-        api.assistant.setConfig({ enabled: asstOn.checked, model: asstModel.value });
         save(); m.close(); toast('Configurações salvas');
       } }, 'Salvar')],
   });
