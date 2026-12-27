@@ -46,7 +46,8 @@
             <div class="proj-git" id="proj-git" title="Git: clique para commit / push"></div>
           </div>
           <div class="proj-actions">
-            <button class="small git-btn" id="btn-git" title="Commit e push">⎇ Git</button>
+            <button class="small fila-btn" id="btn-fila" title="Fila de tarefas paralelas: cada tarefa numa worktree própria, com testes e revisão">⇶ Fila</button>
+          <button class="small git-btn" id="btn-git" title="Commit e push">⎇ Git</button>
             <button class="small" id="btn-access" title="VPS e logins do sistema">🔑</button>
             <button class="icon-btn" id="btn-edit-project" title="Editar projeto">✎</button>
             <button class="primary small" id="btn-add-prompt" title="Novo prompt (Ctrl+N)">＋ Prompt</button>
@@ -70,6 +71,9 @@
         <ul id="prompt-list"></ul>
         <div id="prompt-empty" class="empty-list hidden"></div>
       </div>
+
+      <!-- fila de tarefas paralelas (renderer/fila.js) -->
+      <div id="fila-view" class="hidden"></div>
     </section>
 
     <div id="splitter" title="Arraste para redimensionar"></div>
@@ -103,5 +107,6 @@
   <script src="asking.js"></script>
   <script src="models.js"></script>
   <script src="app.js"></script>
+  <script src="fila.js"></script>
 </body>
 </html>

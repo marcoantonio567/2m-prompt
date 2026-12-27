@@ -69,6 +69,15 @@ contextBridge.exposeInMainWorld('api', {
     bgAgents: (cwd, sid, detect) => ipcRenderer.invoke('claude:bgAgents', cwd, sid, detect),
   },
 
+  // fila de tarefas paralelas (worktrees, testes, revisão): ver fila/orquestrador.js
+  fila: {
+    iniciar: () => ipcRenderer.invoke('fila:iniciar'),
+    cmd: (nome, ...args) => ipcRenderer.invoke('fila:cmd', nome, ...args),
+    atividade: (taskId, tipo) => ipcRenderer.invoke('fila:cmd', 'atividade', taskId, tipo),
+    onMudou: (cb) => ipcRenderer.on('fila:mudou', () => cb()),
+    onSessao: (cb) => ipcRenderer.on('fila:sessao', (_e, info) => cb(info)),
+  },
+
   pty: {
     create: (opts) => ipcRenderer.invoke('pty:create', opts),
     write: (id, data) => ipcRenderer.send('pty:write', id, data),

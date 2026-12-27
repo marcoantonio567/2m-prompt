@@ -393,6 +393,7 @@ function cardMenu(e, p) {
     isAI(p) ? { label: '👤  Marcar como meu', action: () => { p.source = 'manual'; save(); renderAll(); } }
             : { label: '✨  Marcar como feito por IA', action: () => { p.source = 'ia'; p.ai = p.ai || { origin: 'ia', at: p.createdAt }; save(); renderAll(); } },
     { label: '📋  Copiar texto', action: () => api.clipboardWrite(p.body).then(() => toast('Texto copiado')) },
+    { label: '⇶  Enfileirar como tarefa (worktree própria)…', action: () => window.Fila?.novaTarefa({ prompt: p }) },
     ...(others.length ? [{ label: '↪  Mover para outro projeto…', action: () => movePrompt(p) }] : []),
     '-',
     { label: '🗑  Excluir', danger: true, action: () => deletePrompt(p) },
@@ -1142,7 +1143,7 @@ async function restoreSessions() {
     if (sessions.has(it.id) || !state.projects.find(p => p.id === m.projectId)) continue;
     const ui_ = mountTerm(m.kind);
     const s = registerSession(ui_, {
-      id: it.id, projectId: m.projectId, kind: m.kind, alive: it.alive, title: m.title || m.kind, seen: it.end, model: m.model || '', effort: m.effort || '',
+      id: it.id, projectId: m.projectId, kind: m.kind, alive: it.alive, title: m.title || m.kind, seen: it.end, model: m.model || '', effort: m.effort || '', taskId: m.taskId || null,
       ...(m.kind === 'django' ? { port: m.port, host: m.host, path: m.path || '/', ready: !!m.ready, tail: '' } : {}),
     }, it.buf);
     if (!it.alive) s.term.write(exitMessage(s, it.code));
@@ -1303,8 +1304,17 @@ function fitActive() {
 api.pty.onData((id, d, off) => {
   const s = sessions.get(id);
   if (s) feedSession(s, d, off);
-  else { if (!pendingData.has(id)) pendingData.set(id, []); pendingData.get(id).push([d, off]); }
+  else {
+    if (!pendingData.has(id)) { pendingData.set(id, []); pendingSince.set(id, Date.now()); }
+    pendingData.get(id).push([d, off]);
+  }
 });
+// o que não virou aba em 1 minuto não é de nenhuma aba (ex.: o começo da saída de um teste da fila)
+const pendingSince = new Map();
+setInterval(() => {
+  const t = Date.now();
+  for (const [id, at] of pendingSince) if (t - at > 60000) { pendingSince.delete(id); if (!sessions.has(id)) pendingData.delete(id); }
+}, 30000);
 function feedSession(s, d, off) {
   if (off != null && s.seen != null) {
     const end = off + d.length;
@@ -1372,6 +1382,7 @@ function trackActivity(s) {
   if (s.asking) return; // só está redesenhando a pergunta
   if (!s.busy && t - s.actStart >= ACT.startMs) {
     s.busy = true; s.busySince = s.actStart; s.attn = null; s.agentGoneAt = 0;
+    filaAtividade(s, 'trabalhando');
     activityChanged();
   }
 }
@@ -1412,6 +1423,7 @@ function checkAsking(s) {
     s.asking = { ...ask, since: Date.now(), working: s.busy };
     if (s.busy) { s.busy = false; s.agentSince = s.agentSince || s.busySince; } // a tarefa continua depois da resposta
     if (!sessionVisible(s)) { s.attn = 'wait'; notifyActivity(s, true, 0); }
+    filaAtividade(s, 'esperando');
     activityChanged();
   } else if (!ask) {
     s.askSeen = 0;
@@ -1421,7 +1433,7 @@ function checkAsking(s) {
     if (s.attn === 'wait') s.attn = null;
     closeNotice(s);
     if (s.agentSince) s.agentSince += t - since; // o tempo esperando você não conta como trabalho
-    if (working) { s.busy = true; s.busySince = s.lastOut = t; } // volta a trabalhar: ao parar, avisa que terminou
+    if (working) { s.busy = true; s.busySince = s.lastOut = t; filaAtividade(s, 'trabalhando'); } // volta a trabalhar: ao parar, avisa que terminou
     activityChanged();
   }
 }
@@ -1429,6 +1441,7 @@ function checkAsking(s) {
 // terminou de verdade (ou parou pedindo algo): avisa
 function settleActivity(s, asking) {
   s.bgAgents = 0; s.bgAgentNames = null; s.agentGoneAt = 0;
+  filaAtividade(s, asking ? 'esperando' : 'terminou');
   const dur = (s.lastOut || 0) - (s.agentSince || s.busySince || 0); // conta o tempo dos agentes junto
   if (dur >= ACT.minTaskMs) {
     if (!sessionVisible(s)) {
@@ -1441,6 +1454,11 @@ function settleActivity(s, asking) {
   // o agente parou: vê se deixou arquivos para commitar
   const proj = state.projects.find(p => p.id === s.projectId);
   refreshProjectGit(proj).then(ch => { if (ch) renderProjects(); });
+}
+
+// sessão de uma tarefa da fila: conta para a fila o que o agente está fazendo
+function filaAtividade(s, tipo) {
+  if (s.taskId && s.alive) api.fila.atividade(s.taskId, tipo).catch(() => {});
 }
 
 function fmtDur(ms) {
@@ -2481,6 +2499,7 @@ function renderAll() {
   renderProjects();
   renderProjectView();
   renderTerminals();
+  window.Fila?.render();
 }
 
 // ============================================================ início
@@ -2528,4 +2547,5 @@ function renderAll() {
   renderAll();
   await restoreSessions();
   scanAllGit();
+  window.Fila?.init();
 })();

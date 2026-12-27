@@ -136,8 +136,11 @@ function attachHost(sock) {
       if (m.rid != null) {
         const p = h.pending.get(m.rid);
         if (p) { h.pending.delete(m.rid); m.ok ? p.resolve(m.result) : p.reject(new Error(m.error)); }
-      } else if (m.ev === 'data') toWin('pty:data', m.id, m.d, m.off);
-      else if (m.ev === 'exit') { liveIds.delete(m.id); toWin('pty:exit', m.id, m.code); }
+      } else if (m.ev === 'data') {
+        if (fila) fila.aoDados(m.id, m.d);
+        if (!filaTeste(m.id)) toWin('pty:data', m.id, m.d, m.off); // saída dos testes da fila vai só para o log
+      }
+      else if (m.ev === 'exit') { liveIds.delete(m.id); if (fila) fila.aoSair(m.id, m.code); toWin('pty:exit', m.id, m.code); }
     }
   });
   const lost = () => {
@@ -145,7 +148,7 @@ function attachHost(sock) {
     host = null;
     for (const p of h.pending.values()) p.reject(new Error('O processo dos terminais foi encerrado.'));
     h.pending.clear();
-    for (const id of liveIds) toWin('pty:exit', id, -1);
+    for (const id of liveIds) { if (fila) fila.aoSair(id, -1); toWin('pty:exit', id, -1); }
     liveIds.clear();
   };
   sock.on('close', lost);
@@ -233,7 +236,8 @@ ipcMain.on('pty:kill', (_e, id) => { liveIds.delete(id); hostSend('kill', { id }
 
 // ---------------------------------------------------------------- reiniciar / atualização do código do app
 // arquivos que só valem depois de reiniciar o app (mcp-server.js e launcher.js já valem na próxima sessão)
-const CODE_FILES = ['main.js', 'preload.js', 'pty-host.js', 'renderer/index.html', 'renderer/asking.js', 'renderer/models.js', 'renderer/app.js', 'renderer/styles.css'];
+const CODE_FILES = ['main.js', 'preload.js', 'pty-host.js', 'renderer/index.html', 'renderer/asking.js', 'renderer/models.js', 'renderer/app.js', 'renderer/styles.css',
+  'renderer/fila.js', 'fila/estados.js', 'fila/store.js', 'fila/bloqueios.js', 'fila/worktree.js', 'fila/orquestrador.js'];
 const codeHashes = {};
 for (const f of CODE_FILES) codeHashes[f] = fileHash(path.join(__dirname, f));
 const changedCode = () => CODE_FILES.filter(f => fileHash(path.join(__dirname, f)) !== codeHashes[f]);
@@ -790,6 +794,132 @@ ipcMain.handle('ai:generate', (_e, { cwd, pedido, quantidade, model, claudeBin, 
     }
   });
 }));
+
+// ---------------------------------------------------------------- fila de tarefas paralelas (fila/)
+// Cada tarefa roda numa worktree Git própria; testes sem interface em paralelo, testes de interface
+// um por vez (bloqueio da área de trabalho). Nada de commit, merge, push ou instalação automática.
+// Se a fila não carregar, o resto do app continua funcionando.
+let fila = null;
+let filaErro = null;
+function filaTeste(id) { try { return !!fila && fila.ehTeste(id); } catch { return false; } }
+
+// argumentos que o agente da tarefa não pode usar (além das regras no texto do prompt)
+const FILA_PROIBIDOS = ['commit', 'push', 'merge', 'rebase', 'reset', 'checkout', 'switch', 'restore', 'clean', 'stash', 'worktree', 'branch -D', 'branch -d', 'tag']
+  .map(g => `Bash(git ${g}:*)`)
+  .concat(['npm install', 'npm i', 'npm ci', 'npm uninstall', 'pnpm install', 'pnpm add', 'yarn add', 'yarn install', 'pip install', 'pip uninstall', 'python -m pip', 'winget install', 'choco install']
+    .map(c => `Bash(${c}:*)`));
+
+function parseArgsMain(str) {
+  const out = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m;
+  while ((m = re.exec(str || ''))) out.push(m[1] ?? m[2] ?? m[3]);
+  return out;
+}
+
+function filaComandoAgente(t, proj, { pasta, branch, baseTxt, continuar }) {
+  const Models = require('./renderer/models.js');
+  const settings = (loadState() || {}).settings || {};
+  const kind = t.agente === 'codex' ? 'codex' : 'claude';
+  const bin = (settings[kind + 'Path'] || '').trim() || detected[kind] || which(kind);
+  if (!bin) throw new Error(`Não encontrei o ${kind === 'codex' ? 'Codex' : 'Claude Code'}. Informe o caminho em ⚙ Configurações.`);
+  let args = Models.applyChoice(kind, parseArgsMain(proj.args?.[kind] || ''), { model: t.modelo, effort: t.esforco });
+  if (kind === 'claude') args = [...args, '--disallowedTools', ...FILA_PROIBIDOS];
+  let colarDepois = null;
+  if (continuar) {
+    args = kind === 'claude' ? [...args, '--continue'] : [...args, 'resume', '--last'];
+  } else {
+    const texto = [
+      `[2M Prompt · tarefa #${t.numero}] Você está numa worktree Git isolada, criada só para esta tarefa.`,
+      `Pasta: ${pasta}`,
+      `Branch: ${branch} (a partir de ${baseTxt})`,
+      'Regras desta tarefa:',
+      '- trabalhe só dentro desta pasta;',
+      '- não faça commit, merge, rebase, push, reset, checkout, stash nem apague branches: uma pessoa revisa e integra;',
+      '- não instale dependências (npm, pip etc.); se faltar algo, pare e explique o que precisa;',
+      '- não faça nada com efeito fora desta máquina (deploy, SSH, e-mails, APIs de produção) sem perguntar antes;',
+      '- ao terminar, resuma o que mudou e como testar.',
+      '',
+      'Tarefa:',
+      t.prompt,
+    ].join('\n');
+    if (texto.length > 24000) colarDepois = texto;
+    else args = kind === 'claude' ? [texto, ...args] : [...args, texto];
+  }
+  const cmd = buildCommand(bin, args);
+  return { file: cmd.file, args: cmd.args, env: cleanEnv(), colarDepois };
+}
+
+async function filaAmbienteTeste({ pasta, top, execucao, dirExec }) {
+  const tmp = path.join(dirExec, 'tmp');
+  const dados = path.join(dirExec, 'dados');
+  fs.mkdirSync(dados, { recursive: true });
+  const porta = await findFreePort(8100 + Math.floor(Math.random() * 800));
+  return {
+    ...cleanEnv(),
+    TEMP: tmp, TMP: tmp,
+    PD_DATA_DIR: dados,               // se o teste abrir o próprio 2M Prompt, ele usa dados separados
+    ...(porta ? { PORT: String(porta) } : {}),
+    FILA_WORKTREE: pasta, FILA_REPO_PRINCIPAL: top || '', FILA_EXECUCAO: execucao.id, FILA_TESTE: execucao.nome,
+    FILA_AMBIENTE: execucao.ambiente || 'local',
+  };
+}
+
+function filaMatarArvore(pid) {
+  return new Promise((resolve) => {
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 10000 }, () => resolve());
+  });
+}
+
+function filaPastaWorktrees() {
+  if (process.env.PD_DATA_DIR) return path.join(app.getPath('userData'), 'wt');
+  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+  return path.join(local, '2M Prompt', 'wt');
+}
+
+function filaCarregar() {
+  if (fila || filaErro) return fila;
+  try {
+    const { criarOrquestrador } = require('./fila/orquestrador');
+    const o = criarOrquestrador({
+      dirFila: path.join(app.getPath('userData'), 'fila'),
+      pastaWorktrees: filaPastaWorktrees(),
+      lerApp: () => loadState() || { projects: [], settings: {} },
+      pty: {
+        criar: async (o2) => {
+          await ensureHost();
+          const r = await hostReq('create', { cols: 120, rows: 30, ...o2, env: o2.env || cleanEnv() });
+          liveIds.add(r.id);
+          return r;
+        },
+        escrever: (id, data) => hostSend('write', { id, data }),
+        matar: (id) => { liveIds.delete(id); hostSend('kill', { id }); },
+        listar: async () => { await ensureHost(); return hostReq('list'); },
+      },
+      comandoAgente: filaComandoAgente,
+      ambienteTeste: filaAmbienteTeste,
+      matarArvore: filaMatarArvore,
+      gitBin: detected.git || 'git',
+      aoMudar: () => toWin('fila:mudou'),
+      aoSessao: (info) => toWin('fila:sessao', info),
+    });
+    fila = o;
+  } catch (e) {
+    filaErro = e;
+    console.error('fila:', e);
+  }
+  return fila;
+}
+ipcMain.handle('fila:iniciar', async () => {
+  const f = filaCarregar();
+  if (!f) throw new Error('A fila não carregou: ' + (filaErro?.message || 'erro desconhecido'));
+  return f.iniciar();
+});
+ipcMain.handle('fila:cmd', async (_e, nome, ...args) => {
+  const f = filaCarregar();
+  if (!f) throw new Error('A fila não carregou: ' + (filaErro?.message || 'erro desconhecido'));
+  return f.comando(String(nome), ...args);
+});
 
 // ---------------------------------------------------------------- utilidades
 ipcMain.handle('state:load', () => loadState());

@@ -31,6 +31,7 @@ sem sair do app. Terminais integrados, Runserver do Django, Git, acessos de VPS 
 - [Git (commit e push)](#git-commit-e-push)
 - [Acessos (VPS e logins)](#-acessos-vps-e-logins-do-sistema)
 - [O próprio 2M Prompt como projeto](#o-próprio-2m-prompt-como-projeto)
+- [Fila de tarefas paralelas](#-fila-de-tarefas-paralelas)
 - [Reiniciar sem parar as sessões](#-reiniciar-sem-parar-as-sessões)
 - [Atalhos](#atalhos)
 - [Dados e privacidade](#dados-e-privacidade)
@@ -56,6 +57,7 @@ O 2M Prompt organiza isso **por projeto (pasta de código)**: cada prompt tem um
 | 🟩 **Node.js** | Lista os scripts do `package.json` e roda com um clique |
 | ⎇ **Git** | Commit, push e pull, com arquivos sensíveis desmarcados e mensagem sugerida pelo Claude |
 | 🔑 **Acessos** | VPS (SSH com senha preenchida sozinha) e logins do sistema, criptografados com DPAPI |
+| ⇶ **Fila de tarefas paralelas** | Cada tarefa numa worktree Git própria, com dependências, testes (de interface um por vez), revisão e conflitos; sem commit, merge ou push automáticos |
 | ↻ **Reinício sem perder nada** | Os terminais vivem num processo separado: o app reinicia e as sessões continuam |
 
 ## Instalação
@@ -235,6 +237,49 @@ O app se cadastra sozinho como projeto **2M Prompt**, fixado no topo com um visu
 
 <p align="center"><img src="docs/screenshots/11-este-app.png" width="85%" alt="O próprio app como projeto"></p>
 
+## ⇶ Fila de tarefas paralelas
+Botão **⇶ Fila** no cabeçalho do projeto (ou ⋯ → **Enfileirar como tarefa** num prompt). Serve para pôr vários agentes
+trabalhando ao mesmo tempo sem um mexer no que o outro está fazendo.
+
+- **Uma worktree por tarefa**: cada tarefa ganha uma pasta e uma branch próprias (`2m/<n>-<título>`), criadas a partir da base
+  escolhida (padrão: `HEAD`). Ficam em `%LOCALAPPDATA%\2M Prompt\wt\<projeto>\<n>`. A pasta do projeto não é tocada.
+  - Antes de criar, o app confere: repositório, base, branch e pasta que já existem, worktrees registradas,
+    merge/rebase em andamento. Também avisa quando o projeto tem alterações não commitadas, que **não** vão para a tarefa.
+  - `node_modules` (e `venv`) do projeto principal entram por junção quando o lockfile é igual. Se for diferente,
+    a tarefa para e pergunta: **o app não instala nada**.
+- **O agente** (Claude ou Codex, com o modelo e o esforço escolhidos) abre numa aba **⇶ #n**, na worktree. Você responde às permissões ali mesmo.
+  Ele recebe regras no texto (não commitar, não instalar, não fazer deploy…). No Claude também vai `--disallowedTools`
+  com `git commit/push/merge/reset/checkout…` e `npm/pip install`.
+- **Estados**: Rascunho · Na fila · Esperando dependências · Preparando worktree · Agente trabalhando · Esperando você ·
+  Agente terminou · Testando · Testes falharam · Aguardando revisão · Concluída (e Parada, Cancelada, Interrompida, Decisão sua, Erro).
+  Até 2 agentes ao mesmo tempo (dá para mudar em 🧪 Testes → Limites).
+- **Dependências**: uma tarefa pode depender de outras e só começa quando elas estiverem concluídas. Se as mudanças delas
+  ainda não estão na base, o app pergunta: integrar antes (você faz pelo Git), começar sem elas ou cancelar.
+- **Testes** (🧪 Testes, por projeto): comando, *sem interface* ou *usa mouse/teclado*, obrigatório ou não, tempo máximo e bloqueios.
+  - Sem interface: rodam em paralelo (até 2), na pasta da worktree, com `TEMP`, `PD_DATA_DIR` e `PORT` próprios.
+  - Com interface: ficam na aba **Testes de interface**, compartilham o bloqueio da área de trabalho
+    (`desktop:local`), rodam **um por vez** e só depois que você clica em **Liberar a área de trabalho**.
+  - Bloqueios com nome (ex.: `banco:clientes`) impedem que dois testes que usam o mesmo recurso rodem juntos.
+  - Os logs ficam em `%APPDATA%\2M Prompt\fila\logs`.
+- **Revisão**: arquivos alterados com diff, resultado dos testes, conflitos e decisões pendentes.
+  **Concluir** só fica disponível quando os testes obrigatórios passaram **no estado exato dos arquivos** (impressão digital
+  da worktree: se algo mudou depois dos testes, é preciso rodar de novo) e você marca que aprova.
+  Concluir **não** faz commit, merge nem push: integre a branch pelo ⎇ Git ou pelo terminal.
+- **Conflitos**: o app compara os arquivos da tarefa com as outras tarefas, com as alterações locais do projeto e com
+  commits novos na branch base. Quando há sobreposição, ele simula a mesclagem do arquivo (`git merge-file` em cópias
+  temporárias, sem tocar em branch nenhuma). Quando conflita, pede sua decisão.
+- **Parar, cancelar e repetir**: *Parar* manda Esc ao agente e encerra os testes; *Cancelar* tira da fila.
+  Nos dois casos a worktree, a branch e a aba ficam. *Repetir* (sempre com confirmação) pode continuar a conversa do agente, mandar
+  a tarefa de novo, recomeçar numa worktree nova (a antiga fica guardada) ou só rodar os testes.
+  Tarefas marcadas como **tendo efeitos externos** pedem confirmação a cada execução.
+- **Depois de reiniciar**: agentes e testes rodam no mesmo processo dos terminais e continuam vivos. O que perdeu o processo
+  vira **Interrompida** e **nunca** roda de novo sozinho.
+- O app **nunca** usa `--force`, `reset`, `checkout`, `clean` ou `stash`, e nunca apaga uma branch.
+  *Remover worktree* só funciona com ela limpa (o próprio Git recusa se houver alterações).
+- Os dados da fila ficam separados dos prompts, em `%APPDATA%\2M Prompt\fila\`: `tarefas.json` (com `.bak`) e `eventos.jsonl` (diário).
+- Máquinas virtuais ainda não existem, mas cada execução já registra o *ambiente* (`local`).
+  Uma VM entraria como outro ambiente, com a própria área de trabalho e o próprio bloqueio.
+
 ## ↻ Reiniciar sem parar as sessões
 Os terminais (Claude, Codex, runserver, SSH, PowerShell) rodam num processo separado, o `pty-host.js`.
 Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 2M Prompt, sem derrubar nada.
@@ -293,6 +338,8 @@ Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 
 | `preload.js` | Ponte segura (`contextIsolation` + `sandbox`) entre a interface e o processo principal |
 | `pty-host.js` | Segura os terminais num processo separado (sobrevive ao reiniciar o app) |
 | `mcp-server.js` | Servidor MCP (`listar_projetos`, `listar_prompts`, `adicionar_prompts`) usado pelo Claude Code / Codex |
-| `test/` | Testes dos avisos das sessões e da escolha de modelo/esforço (`npm test`) |
+| `fila/` | Fila de tarefas paralelas: `estados.js` (regras, sem efeitos), `store.js` (gravação), `bloqueios.js`, `worktree.js` (Git) e `orquestrador.js` |
+| `renderer/fila.js` | Interface da fila (tarefas, testes de interface, revisão) |
+| `test/` | Testes dos avisos das sessões, da escolha de modelo/esforço e da fila, esta com repositórios Git temporários (`npm test`) |
 | `launcher.js` | Repassa o prompt intacto quando abre no Windows Terminal |
 | `renderer/` | Interface (HTML/CSS/JS + xterm.js) |
