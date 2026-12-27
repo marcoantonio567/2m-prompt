@@ -75,7 +75,66 @@ const EXECUCAO_TRANSICOES = {
 const EXECUCAO_FINAL = ['passou', 'falhou', 'tempo_esgotado', 'cancelada', 'interrompida', 'erro'];
 
 const TIPOS_TESTE = ['sem-interface', 'interface'];
-const CONFIG_PADRAO = { maxAgentes: 2, maxTestesSemInterface: 2 };
+// Limite de agentes: um por projeto, sem teto global (um projeto não espera pelo outro).
+// Os testes sem interface continuam com um limite da máquina toda (dividem a mesma CPU), e os testes
+// de interface com o bloqueio da área de trabalho (um mouse e um teclado para todos).
+const LIMITE_PADRAO_PROJETO = 3;
+const LIMITE_ANTIGO_PADRAO = 2; // padrão do limite global antigo (config.maxAgentes)
+const CONFIG_VERSAO = 2;
+const CONFIG_PADRAO = { maxTestesSemInterface: 2, limitePadrao: LIMITE_PADRAO_PROJETO, limitesPorProjeto: {}, versaoConfig: CONFIG_VERSAO };
+
+// inteiro de 1 para cima; sem teto (valores altos só trazem avisos na interface)
+function validarLimite(valor) {
+  const txt = typeof valor === 'string' ? valor.trim() : valor;
+  const n = typeof txt === 'number' ? txt : (/^\d+$/.test(String(txt ?? '')) ? Number(txt) : NaN);
+  if (!Number.isSafeInteger(n) || n < 1) throw new ErroFila('O limite de agentes precisa ser um número inteiro, de 1 para cima.', 'invalido');
+  return n;
+}
+const limiteOk = (v) => { try { validarLimite(v); return true; } catch { return false; } };
+
+// Converte configurações gravadas por versões anteriores. Nunca perde dados:
+// - formato 1 tinha "maxAgentes", um limite para TODOS os projetos. Como o padrão (2) ia gravado
+//   junto, não dá para saber se foi escolha sua: 2 vira o novo padrão (3); outro valor foi mudado
+//   por você e vira o padrão de cada projeto. O valor antigo fica registrado em "limiteGlobalAntigo".
+// - entradas inválidas em limitesPorProjeto são descartadas (o projeto volta ao padrão).
+function migrarConfig(config) {
+  const c = { ...(config && typeof config === 'object' ? config : {}) };
+  let migrou = false;
+  if (!(Number(c.versaoConfig) >= CONFIG_VERSAO)) {
+    const antigo = Number(c.maxAgentes);
+    const temAntigo = 'maxAgentes' in c;
+    c.limitePadrao = temAntigo && limiteOk(antigo) && antigo !== LIMITE_ANTIGO_PADRAO ? antigo : LIMITE_PADRAO_PROJETO;
+    if (temAntigo) c.limiteGlobalAntigo = c.maxAgentes;
+    delete c.maxAgentes;
+    c.versaoConfig = CONFIG_VERSAO;
+    migrou = temAntigo;
+  }
+  if (!limiteOk(c.limitePadrao)) c.limitePadrao = LIMITE_PADRAO_PROJETO;
+  const lim = {};
+  for (const [pid, v] of Object.entries(c.limitesPorProjeto && typeof c.limitesPorProjeto === 'object' ? c.limitesPorProjeto : {})) if (limiteOk(v)) lim[pid] = Number(v);
+  c.limitesPorProjeto = lim;
+  if (!limiteOk(c.maxTestesSemInterface)) c.maxTestesSemInterface = CONFIG_PADRAO.maxTestesSemInterface;
+  return { config: c, migrou };
+}
+const configDe = (estado) => migrarConfig(estado?.config).config;
+const limiteDoProjeto = (estado, projectId) => { const c = configDe(estado); return c.limitesPorProjeto[projectId] ?? c.limitePadrao; };
+const agentesAtivos = (estado, projectId) => estado.tarefas.filter(t => t.projectId === projectId && TAREFA_COM_AGENTE.includes(t.estado)).length;
+function vagaNoProjeto(estado, projectId) {
+  const ativos = agentesAtivos(estado, projectId), limite = limiteDoProjeto(estado, projectId);
+  return { ativos, limite, livre: ativos < limite };
+}
+// valor null/'' volta ao padrão
+function definirLimiteProjeto(estado, projectId, valor, { agora = agoraIso() } = {}) {
+  if (!projectId) throw new ErroFila('Projeto não informado.');
+  const c = configDe(estado);
+  const antes = limiteDoProjeto(estado, projectId);
+  const lim = { ...c.limitesPorProjeto };
+  if (valor == null || valor === '') delete lim[projectId];
+  else lim[projectId] = validarLimite(valor);
+  const novo = { ...estado, config: { ...c, limitesPorProjeto: lim } };
+  const depois = limiteDoProjeto(novo, projectId);
+  return { estado: novo, limite: depois, evento: { em: agora, tipo: 'limite', projectId, de: antes, para: depois, padrao: !(projectId in lim) } };
+}
 const MAX_HISTORICO = 200;
 
 class ErroFila extends Error {
@@ -86,7 +145,7 @@ const agoraIso = () => new Date().toISOString();
 const novoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 function novoEstado() {
-  return { versao: 1, proximoNumero: 1, pausada: false, config: { ...CONFIG_PADRAO }, tarefas: [], execucoes: [], testesPorProjeto: {}, agentesPorProjeto: {}, fluxosPorProjeto: {} };
+  return { versao: 1, proximoNumero: 1, pausada: false, config: { ...CONFIG_PADRAO, limitesPorProjeto: {} }, tarefas: [], execucoes: [], testesPorProjeto: {}, agentesPorProjeto: {}, fluxosPorProjeto: {} };
 }
 
 const acharTarefa = (estado, id) => estado.tarefas.find(t => t.id === id) || null;
@@ -399,7 +458,7 @@ function avaliarConclusao(estado, tarefa, { testesObrigatorios, impressaoAtual, 
 //   { tipo: 'parar_fluxo'|'testar_fluxo'|'avancar_fluxo'|'fim_fluxo', tarefaId, etapaId, … } ver decidirFluxo
 // bloqueiosOcupados: bloqueios que alguém de fora do app está segurando.
 function planejar(estado, { bloqueiosOcupados = [] } = {}) {
-  const cfg = { ...CONFIG_PADRAO, ...(estado.config || {}) };
+  const cfg = configDe(estado);
   const acoes = [];
   const ordem = [...estado.tarefas].sort((a, b) => a.numero - b.numero);
 
@@ -423,7 +482,10 @@ function planejar(estado, { bloqueiosOcupados = [] } = {}) {
   for (const t of ordem) { const a = decidirFluxo(estado, t); if (a) acoes.push(a); }
 
   if (!estado.pausada) {
-    let comAgente = estado.tarefas.filter(t => TAREFA_COM_AGENTE.includes(t.estado)).length;
+    // cada projeto com o seu limite; quem já roda nunca é parado (reduzir só segura as próximas)
+    const comAgente = new Map();
+    for (const t of estado.tarefas) if (TAREFA_COM_AGENTE.includes(t.estado)) comAgente.set(t.projectId, (comAgente.get(t.projectId) || 0) + 1);
+    const limite = (pid) => cfg.limitesPorProjeto[pid] ?? cfg.limitePadrao;
     for (const t of ordem) {
       if (!['na_fila', 'bloqueada'].includes(t.estado)) continue;
       const dep = situacaoDependencias(estado, t);
@@ -433,10 +495,10 @@ function planejar(estado, { bloqueiosOcupados = [] } = {}) {
         continue;
       }
       if (t.estado === 'bloqueada') { acoes.push({ tipo: 'desbloquear', tarefaId: t.id, motivo: 'dependências concluídas' }); continue; }
-      if (comAgente >= cfg.maxAgentes) continue;
+      if ((comAgente.get(t.projectId) || 0) >= limite(t.projectId)) continue;
       if (t.efeitosExternos) { acoes.push({ tipo: 'pedir_confirmacao', tarefaId: t.id }); continue; }
       acoes.push({ tipo: 'iniciar_tarefa', tarefaId: t.id });
-      comAgente++;
+      comAgente.set(t.projectId, (comAgente.get(t.projectId) || 0) + 1);
     }
 
     const rodando = estado.execucoes.filter(e => e.estado === 'executando');
@@ -846,6 +908,7 @@ module.exports = {
   normalizarTeste, definirTestes, testesDoProjeto, criarExecucao, transicionarExecucao, atualizarExecucao,
   ultimaExecucao, execucaoVale, resumoTestes, avaliarConclusao,
   planejar, bloqueiosDe, reconciliar, slug, nomeBranch,
+  LIMITE_PADRAO_PROJETO, CONFIG_VERSAO, validarLimite, migrarConfig, configDe, limiteDoProjeto, agentesAtivos, vagaNoProjeto, definirLimiteProjeto,
   COLUNA_ENTRADA, COLUNA_CONCLUIDO, CORES_AGENTE, TAREFA_OCUPADA, TAREFA_CHAMAR_DE_NOVO,
   normalizarAgente, agentesDoProjeto, acharAgente, definirAgentes, colunaDe, nomeColuna, moverTarefa, chamarAgente,
   RESULTADO, DESFECHO, novoCodigo, novaEtapa, etapaAtual, fluxoDoProjeto, conexaoDe, cicloNoFluxo, definirFluxo,

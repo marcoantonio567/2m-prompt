@@ -318,7 +318,17 @@ e o **Concluído** continua exigindo os testes válidos e a sua aprovação.
   com `git commit/push/merge/reset/checkout…` e `npm/pip install`.
 - **Estados**: Rascunho · Na fila · Esperando dependências · Preparando worktree · Agente trabalhando · Esperando você ·
   Agente terminou · Testando · Testes falharam · Aguardando revisão · Concluída (e Parada, Cancelada, Interrompida, Decisão sua, Erro).
-  Até 2 agentes ao mesmo tempo (dá para mudar em 🧪 Testes → Limites).
+- **Agentes ao mesmo tempo** (botão **👥 ativos/limite** na barra da fila): um limite **por projeto**, padrão 3, sem teto
+  somando todos. Dá para ter 10 em um projeto e 10 em outro ao mesmo tempo; um projeto cheio não segura o outro.
+  - Qualquer inteiro de 1 para cima. Valores altos mostram avisos de **custo** (cada agente gasta tokens/cota por conta própria;
+    os limites de uso do plano chegam mais rápido), **desempenho** (um terminal com o agente, uma worktree no disco e os testes
+    de cada tarefa) e **conflitos** (mais tarefas no mesmo projeto, mais arquivos em comum, mais revisão para você).
+  - **Reduzir** não para ninguém: o projeto só não começa tarefas novas até ficar abaixo do limite.
+    **Aumentar** começa na hora as tarefas da fila que já podem (respeitando dependências, pausa e confirmação de efeitos externos).
+  - Continuam valendo para a máquina toda, porque são recursos de fato compartilhados: os testes sem interface
+    (🧪 Testes, padrão 2, dividem CPU e memória) e o bloqueio da área de trabalho para testes de interface (um por vez).
+  - Configuração antiga (`maxAgentes`, um limite global): o padrão antigo 2 vira 3 por projeto; um valor que você tinha mudado
+    vira o padrão de cada projeto. O valor antigo fica em `limiteGlobalAntigo` e a mudança vai para o diário.
 - **Dependências**: uma tarefa pode depender de outras e só começa quando elas estiverem concluídas. Se as mudanças delas
   ainda não estão na base, o app pergunta: integrar antes (você faz pelo Git), começar sem elas ou cancelar.
 - **Testes** (🧪 Testes, por projeto): comando, *sem interface* ou *usa mouse/teclado*, obrigatório ou não, tempo máximo e bloqueios.
@@ -331,6 +341,25 @@ e o **Concluído** continua exigindo os testes válidos e a sua aprovação.
   **Concluir** só fica disponível quando os testes obrigatórios passaram **no estado exato dos arquivos** (impressão digital
   da worktree: se algo mudou depois dos testes, é preciso rodar de novo) e você marca que aprova.
   Concluir **não** faz commit, merge nem push: integre a branch pelo ⎇ Git ou pelo terminal.
+- **Integração** (selo **⇄** no cartão, na lista, na revisão e na dica da aba): o estado **real** no Git da tarefa em relação à
+  branch de destino (por padrão, a branch de onde a worktree nasceu; dá para trocar clicando no selo).
+  *Concluída* e *revisão aprovada* **não** são *mesclada*: o selo só fica verde quando o Git prova que o trabalho está no destino.
+  - **✓ mesclada**: os commits da tarefa são ancestrais do destino (merge ou fast-forward); ou todos os arquivos que a tarefa mudou
+    estão idênticos no destino (squash, merge manual); ou `git cherry` mostra todos os commits já aplicados (cherry-pick);
+    ou um commit do destino tem o mesmo `patch-id` que a soma dos commits da tarefa (squash).
+  - **↑ pendente**: há mudanças fora do destino e a simulação (`git merge-file` em cópias temporárias) não dá conflito.
+    Alterações **não commitadas** na worktree contam aqui (e aparecem no detalhe): precisam de commit antes de mesclar.
+  - **✕ conflito**: a simulação arquivo a arquivo contra o ponto em comum dá conflito.
+  - **? desconhecido**: sem destino, destino ou base inexistentes, ou worktree **e** branch removidas sem um commit registrado.
+    O último estado comprovado fica guardado e aparece no detalhe.
+  - Atualiza ao terminar o agente ou os testes, ao concluir, ao remover a worktree, quando algo muda nas refs do `.git`
+    (commit, merge, branch apagada), ao voltar o foco para a janela, depois de commit/pull pelo ⎇ Git e a cada 60 s.
+    Só **lê** o Git: nunca mescla, commita, faz push ou remove worktree.
+  - **Limites da detecção**: conteúdo igual pode ser coincidência (outra pessoa fez a mesma mudança) e conta como mesclada;
+    um merge depois revertido continua mesclado pela ancestralidade (com aviso se os arquivos mudaram depois); squash que juntou
+    outras mudanças ou com contexto diferente não bate o `patch-id` e cai na comparação por arquivo; só os últimos 400 commits
+    do destino são examinados para squash; renomeações não são seguidas; conflito em arquivo binário fica “não deu para simular”;
+    merge feito só no remoto aparece depois de um `fetch`/`pull`.
 - **Conflitos**: o app compara os arquivos da tarefa com as outras tarefas, com as alterações locais do projeto e com
   commits novos na branch base. Quando há sobreposição, ele simula a mesclagem do arquivo (`git merge-file` em cópias
   temporárias, sem tocar em branch nenhuma). Quando conflita, pede sua decisão.

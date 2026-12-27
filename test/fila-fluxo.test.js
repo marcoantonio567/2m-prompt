@@ -261,7 +261,7 @@ test('pausar o fluxo do projeto ou do cartão segura o cartão; retomar faz segu
 
 test('limites e fila: o próximo agente espera vaga, a fila pausada, a confirmação de efeitos externos e as dependências', () => {
   let e = base();
-  e = { ...e, config: { ...e.config, maxAgentes: 1 } };
+  e = { ...e, config: { ...e.config, limitesPorProjeto: { p1: 1 } } };
   // outro cartão ocupa a única vaga
   let outro; ({ e, id: outro } = cartao(e, 'rev'));
   e = chamarERodar(e, outro);

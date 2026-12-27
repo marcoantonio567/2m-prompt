@@ -1265,7 +1265,7 @@ function renderTerminals() {
   // sessão de um cartão do quadro: roda numa worktree Git própria, não na pasta principal do projeto.
   // A marca (⎇ + borda tracejada) mostra o LUGAR; o ponto continua mostrando a ATIVIDADE.
   const wtOf = (s) => window.Fila?.sessaoWorktree?.(s) || null;
-  const wtTip = (w) => w ? `\n⎇ Worktree do cartão #${w.numero}${w.agente ? ` · agente ${w.agente}` : ''}\nbranch ${w.branch}\n${w.pasta}` : '\nPasta principal do projeto';
+  const wtTip = (w) => w ? `\n⎇ Worktree do cartão #${w.numero}${w.agente ? ` · agente ${w.agente}` : ''}\nbranch ${w.branch}\n${w.pasta}\n⇄ integração: ${w.integracao}` : '\nPasta principal do projeto';
   $('#term-tabs').replaceChildren(...mine.map(s => { const w = wtOf(s); return h('div', {
     class: `ttab ${s.kind}` + (w ? ' wt' : '') + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead') + (s.busy ? ' busy' : s.asking || s.attn === 'wait' ? ' attn-wait' : s.bgAgents ? ' agent' : s.attn ? ' attn-' + s.attn : ''),
     title: (s.alive ? s.title + (Models.choiceText(s) ? ` (${Models.choiceText(s)})` : '') + actTip(s) : s.title + ' (encerrada)') + (['claude', 'codex'].includes(s.kind) || w ? wtTip(w) : ''),
@@ -1969,6 +1969,7 @@ async function gitDialog() {
     const c = await api.git.commit(proj.path, { message: msg.value, paths, all });
     if (!c.ok) { setLog(c.log, false); setBusy(null); return; }
     msg.value = ''; gitDrafts[proj.id] = '';
+    window.Fila?.verificarIntegracoes?.(); // um commit pode ter integrado uma tarefa do quadro
     if (!push) { toast('Commit feito ✓'); m.close(); refreshGit(true); return; }
     setBusy('Enviando (push)…');
     const p = await api.git.push(proj.path);
@@ -1993,6 +1994,7 @@ async function gitDialog() {
     if (busy) return;
     setBusy('Puxando do remoto (pull)…');
     const r = await api.git.pull(proj.path);
+    window.Fila?.verificarIntegracoes?.();
     setLog(r.log + (r.ok ? '' : (/conflict|conflito/i.test(r.log) ? '\n\n→ Deu conflito. Resolva os arquivos marcados (no ＋ Terminal ou pedindo ao Claude) e depois faça o commit.' : '')), r.ok);
     await reload(); setBusy(null);
   }

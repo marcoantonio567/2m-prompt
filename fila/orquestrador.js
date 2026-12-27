@@ -12,6 +12,7 @@ const F = require('./estados');
 const { criarStore } = require('./store');
 const { criarBloqueios, pidVivo } = require('./bloqueios');
 const { criarWorktrees, criarGit } = require('./worktree');
+const I = require('./integracao');
 
 const APP_ID = '2m-prompt';
 const ID_SEGURO = /^[A-Za-z0-9_-]{1,64}$/;
@@ -29,6 +30,8 @@ function criarOrquestrador(opts) {
     aoSessao = () => {}, // sessão de agente criada: a interface abre a aba
     gitBin,
     log = () => {},
+    vigiarGit = true,              // reverificar a integração quando refs/branches mudam (merge feito fora do app)
+    intervaloIntegracao = 60000,   // e de tempos em tempos (alterações nos arquivos da worktree não passam pelo .git)
   } = opts;
 
   const store = criarStore(dirFila);
@@ -391,6 +394,7 @@ function criarOrquestrador(opts) {
     // o fluxo tinha parado porque os testes falharam e agora eles passaram: segue sozinho
     if (passou && tarefa(id)?.fluxoParada?.causa === 'testes') aplicar(e => F.atualizarTarefa(e, id, { fluxoParada: null }));
     if (passou) verificarConflitos(id).catch(() => {});
+    agendarIntegracao();
   }
 
   // ------------------------------------------------------------------ eventos do pty-host
@@ -425,6 +429,7 @@ function criarOrquestrador(opts) {
           motivo: `a sessão de ${e.nome} foi encerrada (código ${codigo})${e.resultado === 'ok' ? '' : ' sem informar o resultado da etapa'}` }));
       }
       verificarConflitos(t.id).catch(() => {});
+      agendarIntegracao();
     }
   }
   function descarregarPendente(ptyId) {
@@ -449,6 +454,7 @@ function criarOrquestrador(opts) {
     } else if (tipo === 'terminou' && ['agente', 'esperando_voce'].includes(t.estado)) {
       aplicar(e => F.transicionar(e, id, 'agente_terminou', { motivo: 'o agente parou de trabalhar' }));
       verificarConflitos(id).catch(() => {});
+      agendarIntegracao();
     }
     ciclo();
   }
@@ -513,6 +519,94 @@ function criarOrquestrador(opts) {
     return lista;
   }
 
+  // ------------------------------------------------------------------ integração com a branch de destino
+  // Só lê o Git (fila/integracao.js). Concluir/aprovar não conta como mesclar: o estado vem do repositório.
+  const verificadas = new Map(); // id -> quando foi verificada pela última vez (não vai para o disco)
+  const destinoDe = (t) => t.destino || t.worktree?.baseRef || null;
+  const temIntegracao = (t) => !!t.worktree && t.estado !== 'preparando';
+
+  async function verificarIntegracao(id) {
+    const t = tarefa(id);
+    if (!t || !temIntegracao(t)) return null;
+    const wt = t.worktree;
+    const anterior = t.integracao || null;
+    let r;
+    try {
+      const top = wt.top || (await W.topo(projeto(t.projectId)?.path));
+      r = await I.verificarIntegracao(W, {
+        top, pasta: wt.removidaEm ? null : wt.pasta, branch: wt.branch, baseSha: wt.baseSha,
+        destino: destinoDe(t), pontaConhecida: anterior?.pontaRegistrada || null,
+      });
+    } catch (e) {
+      r = { estado: 'desconhecido', destino: destinoDe(t), motivo: 'erro ao consultar o Git: ' + e.message, avisos: [], pendentes: [], conflitantes: [], incertos: [] };
+    }
+    const atual = tarefa(id);
+    if (!atual) return null;
+    // lembra o último commit da tarefa (serve para provar o merge depois que a branch for apagada)
+    r.pontaRegistrada = r.ponta || anterior?.pontaRegistrada || null;
+    if (r.estado === 'desconhecido' && anterior) {
+      r.ultimoConhecido = anterior.estado !== 'desconhecido'
+        ? { estado: anterior.estado, destino: anterior.destino, metodo: anterior.metodo || null, em: anterior.em }
+        : anterior.ultimoConhecido || null;
+    }
+    const agora = new Date().toISOString();
+    verificadas.set(id, agora);
+    if (I.mesmoResultado(anterior, r)) { mudou(); return anterior; }
+    r.em = agora;
+    aplicar(e => F.atualizarTarefa(e, id, { integracao: r }));
+    if (anterior?.estado !== r.estado) {
+      anotar({ tipo: 'integracao', id, numero: atual.numero, de: anterior?.estado || null, para: r.estado, destino: r.destino, metodo: r.metodo || null, motivo: r.motivo || '' });
+    }
+    return r;
+  }
+
+  // todas, uma por vez (cada uma roda vários comandos Git)
+  // Quem pede espera uma passada que COMEÇOU depois do pedido (se uma já está rodando, ela
+  // pode ter lido o Git antes da mudança que motivou o pedido).
+  let passadaAtual = null, proximaPassada = null;
+  function verificarTodasIntegracoes() {
+    if (!passadaAtual) {
+      passadaAtual = (async () => {
+        for (const t of [...store.estado.tarefas]) {
+          if (!temIntegracao(t)) continue;
+          try { await verificarIntegracao(t.id); } catch {}
+        }
+        vigiarRepositorios().catch(() => {});
+      })().finally(() => { passadaAtual = null; });
+      return passadaAtual;
+    }
+    if (!proximaPassada) proximaPassada = passadaAtual.then(() => { proximaPassada = null; return verificarTodasIntegracoes(); });
+    return proximaPassada;
+  }
+  let agendada = null;
+  function agendarIntegracao(ms = 1500) {
+    clearTimeout(agendada);
+    agendada = setTimeout(() => verificarTodasIntegracoes().catch(() => {}), ms);
+    agendada.unref?.();
+  }
+
+  // merge, commit, branch apagada… mudam arquivos dentro do .git comum: reverifica logo
+  const vigias = new Map();
+  async function vigiarRepositorios() {
+    if (!vigiarGit) return;
+    const tops = new Set(store.estado.tarefas.filter(t => t.worktree?.top).map(t => t.worktree.top));
+    for (const top of tops) {
+      const x = await W.git(top, ['rev-parse', '--git-common-dir']);
+      if (x.code !== 0) continue;
+      const dir = path.resolve(top, x.stdout.trim());
+      if (vigias.has(dir)) continue;
+      try {
+        const w = fs.watch(dir, { recursive: true }, (_ev, nome) => {
+          const n = String(nome || '').replace(/\\/g, '/');
+          if (/^(refs\/(heads|remotes)\/|packed-refs$|HEAD$|ORIG_HEAD$|MERGE_HEAD$|worktrees\/[^/]+\/HEAD$)/.test(n)) agendarIntegracao(2000);
+        });
+        w.on('error', () => { try { w.close(); } catch {} vigias.delete(dir); });
+        w.unref?.(); // não segura o processo aberto
+        vigias.set(dir, w);
+      } catch {}
+    }
+  }
+
   // ------------------------------------------------------------------ comandos da interface
   const cmds = {
     estado: () => publico(),
@@ -530,8 +624,8 @@ function criarOrquestrador(opts) {
     confirmarExecucao: (id) => {
       const t = exigir(id);
       if (t.estado !== 'na_fila') throw new F.ErroFila('A tarefa não está na fila.');
-      const limite = { ...F.CONFIG_PADRAO, ...(store.estado.config || {}) }.maxAgentes;
-      if (store.estado.tarefas.filter(x => F.TAREFA_COM_AGENTE.includes(x.estado)).length >= limite) throw new F.ErroFila('O limite de agentes ao mesmo tempo foi atingido. Tente quando um terminar.');
+      const v = F.vagaNoProjeto(store.estado, t.projectId);
+      if (!v.livre) throw new F.ErroFila(`Este projeto já tem ${v.ativos} agente(s) trabalhando, o limite dele (${v.limite}). Tente quando um terminar ou aumente o limite no botão 👥 da fila.`);
       iniciarTarefa(id, { confirmado: true });
     },
 
@@ -617,8 +711,8 @@ function criarOrquestrador(opts) {
       const reabrir = !!t.worktree && F.TAREFA_CHAMAR_DE_NOVO.includes(t.estado);
       if (reabrir) {
         if (t.efeitosExternos && !confirmado) throw new F.ErroFila(`O cartão #${t.numero} tem efeitos externos: confirme antes de cada execução.`, 'confirmacao');
-        const limite = { ...F.CONFIG_PADRAO, ...(store.estado.config || {}) }.maxAgentes;
-        if (store.estado.tarefas.filter(x => F.TAREFA_COM_AGENTE.includes(x.estado)).length >= limite) throw new F.ErroFila('O limite de agentes ao mesmo tempo foi atingido. Tente quando um terminar.');
+        const v = F.vagaNoProjeto(store.estado, t.projectId);
+        if (!v.livre) throw new F.ErroFila(`Este projeto já tem ${v.ativos} agente(s) trabalhando, o limite dele (${v.limite}). Tente quando um terminar ou aumente o limite no botão 👥 da fila.`);
         if (!(await W.existe(t.worktree.pasta))) throw new F.ErroFila(`A pasta da worktree sumiu: ${t.worktree.pasta}`);
       }
       aplicar(e => F.chamarAgente(e, id));
@@ -670,7 +764,10 @@ function criarOrquestrador(opts) {
       if (!t.worktree || !(await W.existe(t.worktree.pasta))) throw new F.ErroFila('A worktree desta tarefa não existe: não há como conferir os arquivos.');
       if (semTestes && !t.semTestesObrigatorios) aplicar(e => ({ ...F.atualizarTarefa(e, id, { semTestesObrigatorios: true }), evento: { em: new Date().toISOString(), tipo: 'tarefa', id, numero: t.numero, acao: 'confirmado: não precisa de testes obrigatórios' } }));
       const impressaoAtual = await W.impressao(t.worktree.pasta);
-      return aplicar(e => F.transicionar(e, id, 'concluida', { impressaoAtual, aprovado: true, motivo: 'aprovada por você na revisão' })).tarefa;
+      aplicar(e => F.transicionar(e, id, 'concluida', { impressaoAtual, aprovado: true, motivo: 'aprovada por você na revisão' }));
+      // concluir NÃO mescla: o estado de integração continua vindo do Git
+      await verificarIntegracao(id).catch(() => {});
+      return tarefa(id);
     },
 
     removerWorktree: async (id) => {
@@ -680,6 +777,7 @@ function criarOrquestrador(opts) {
       const r = await W.remover({ top: t.worktree.top, pasta: t.worktree.pasta });
       if (!r.ok) throw new F.ErroFila(r.log || 'O Git não removeu a worktree.');
       aplicar(e => ({ ...F.atualizarTarefa(e, id, { worktree: { ...t.worktree, removidaEm: new Date().toISOString() } }), evento: { em: new Date().toISOString(), tipo: 'worktree', id, numero: t.numero, acao: 'removida (a branch foi mantida)' } }));
+      await verificarIntegracao(id).catch(() => {}); // passa a comparar pela branch
       return r;
     },
 
@@ -693,8 +791,7 @@ function criarOrquestrador(opts) {
     pausar: (sim) => { aplicar(e => ({ estado: { ...e, pausada: !!sim }, evento: { em: new Date().toISOString(), tipo: 'fila', acao: sim ? 'pausada' : 'retomada' } })); ciclo(); },
     configurar: (patch) => {
       const n = (v, min, max) => Math.max(min, Math.min(max, Math.round(Number(v)) || min));
-      const cfg = { ...F.CONFIG_PADRAO, ...(store.estado.config || {}) };
-      if ('maxAgentes' in patch) cfg.maxAgentes = n(patch.maxAgentes, 1, 6);
+      const cfg = F.configDe(store.estado);
       if ('maxTestesSemInterface' in patch) cfg.maxTestesSemInterface = n(patch.maxTestesSemInterface, 1, 8);
       aplicar(e => ({ estado: { ...e, config: cfg } }));
       ciclo();
@@ -702,12 +799,50 @@ function criarOrquestrador(opts) {
     log: (execId) => { const ex = F.acharExecucao(store.estado, execId); if (!ex) return { texto: '' }; return store.lerLog(ex.tarefaId, execId); },
     eventos: (id) => store.lerEventos({ ultimos: 300, filtro: id ? (e => e.id === id) : null }),
     descartarAviso: () => { avisos = []; mudou(); },
+
+    // limite de agentes do projeto (valor vazio/null volta ao padrão). Não encerra nada: reduzir só
+    // segura as próximas; aumentar libera na hora as tarefas elegíveis da fila.
+    definirLimite: (projectId, valor) => {
+      const r = aplicar(e => F.definirLimiteProjeto(e, projectId, valor));
+      ciclo();
+      return F.vagaNoProjeto(store.estado, projectId);
+    },
+
+    // ---------------- integração (só leitura do Git)
+    verificarIntegracao: async (id) => { if (id) return verificarIntegracao(id); await verificarTodasIntegracoes(); return null; },
+    // branches que podem ser destino da tarefa (as locais; a atual do projeto principal vem primeiro)
+    branchesDestino: async (id) => {
+      const t = exigir(id);
+      const top = t.worktree?.top || (await W.topo(projeto(t.projectId)?.path));
+      if (!top) throw new F.ErroFila('O repositório do projeto não foi encontrado.');
+      const r = await W.git(top, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']);
+      const cur = await W.git(top, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+      const atual = cur.code === 0 ? cur.stdout.trim() : null;
+      const todas = r.stdout.split(/\r?\n/).filter(Boolean).filter(b => b !== t.worktree?.branch);
+      return { destino: destinoDe(t), sugerido: t.worktree?.baseRef || null, atual,
+        branches: [...todas.filter(b => b === atual), ...todas.filter(b => b !== atual && !b.startsWith('2m/')), ...todas.filter(b => b !== atual && b.startsWith('2m/'))] };
+    },
+    definirDestino: async (id, branch) => {
+      const t = exigir(id);
+      const b = String(branch || '').trim();
+      const top = t.worktree?.top || (await W.topo(projeto(t.projectId)?.path));
+      if (!top) throw new F.ErroFila('O repositório do projeto não foi encontrado.');
+      if (!b) throw new F.ErroFila('Escolha a branch de destino.');
+      if (b === t.worktree?.branch) throw new F.ErroFila('A branch de destino não pode ser a própria branch da tarefa.');
+      const ok = await W.git(top, ['rev-parse', '--verify', '--quiet', `refs/heads/${b}^{commit}`]);
+      if (ok.code !== 0) throw new F.ErroFila(`A branch “${b}” não existe neste repositório.`);
+      aplicar(e => ({ ...F.atualizarTarefa(e, id, { destino: b }), evento: { em: new Date().toISOString(), tipo: 'tarefa', id, numero: t.numero, acao: `branch de destino: ${b}` } }));
+      return verificarIntegracao(id);
+    },
   };
 
   function publico() {
     return {
       ...store.estado,
-      rotulos: { tarefa: F.TAREFA, execucao: F.EXECUCAO },
+      rotulos: { tarefa: F.TAREFA, execucao: F.EXECUCAO, integracao: I.INTEGRACAO, metodo: I.METODO },
+      integracaoVerificadaEm: Object.fromEntries(verificadas),
+      limites: Object.fromEntries((lerApp().projects || []).map(p => [p.id, { ...F.vagaNoProjeto(store.estado, p.id), personalizado: p.id in F.configDe(store.estado).limitesPorProjeto }])),
+      limitePadrao: F.configDe(store.estado).limitePadrao,
       bloqueios: bloq.listar(),
       avisos, somenteLeitura: store.somenteLeitura, pastaWorktrees, iniciado,
     };
@@ -723,7 +858,9 @@ function criarOrquestrador(opts) {
     if (!store.somenteLeitura) {
       const antes = store.estado;
       const rec = F.reconciliar(antes, sessoes);
-      if (rec.estado !== antes) store.salvar(rec.estado);
+      // configuração de uma versão antiga: grava já convertida (o arquivo anterior fica no .bak)
+      if (rec.estado !== antes || store.migrada) store.salvar(rec.estado);
+      if (store.migrada) store.registrar({ em: new Date().toISOString(), tipo: 'config', acao: 'limite de agentes por projeto', limiteGlobalAntigo: rec.estado.config.limiteGlobalAntigo ?? null, limitePadrao: rec.estado.config.limitePadrao });
       store.registrar(rec.eventos);
       if (rec.eventos.length) avisos.push({ em: new Date().toISOString(), texto: `Fila recuperada depois do reinício: ${rec.eventos.length} mudança(s). O que perdeu o processo ficou como “Interrompida” e não roda de novo sozinho.` });
       // bloqueios de execuções que acabaram
@@ -751,6 +888,8 @@ function criarOrquestrador(opts) {
     }
     iniciado = true;
     setInterval(ciclo, 15000).unref?.();
+    if (intervaloIntegracao > 0) setInterval(() => agendarIntegracao(0), intervaloIntegracao).unref?.();
+    agendarIntegracao(500);
     ciclo();
     mudou();
     return publico();

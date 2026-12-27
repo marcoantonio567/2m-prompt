@@ -183,7 +183,7 @@ test('fluxo: respeita o limite de agentes e a pausa do fluxo', { skip: !temGit }
   const c = cenario();
   const o = c.montar();
   const { dev, t } = await comFluxo(c, o);
-  await o.comando('configurar', { maxAgentes: 1 });
+  await o.comando('definirLimite', 'p1', 1);
   const est = (id) => o.publico().tarefas.find(x => x.id === id);
   await o.comando('chamarAgente', t.id);
   await esperar(() => est(t.id).estado === 'agente');

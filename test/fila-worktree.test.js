@@ -121,6 +121,8 @@ test('simulação de mesclagem e mudanças já integradas', { skip: !temGit }, a
   assert.strictEqual(await sim('linha 1\nlinha 2\nlinha 3\nfim\n', 'inicio\nlinha 1\nlinha 2\nlinha 3\n'), 'sem_conflito');
   assert.strictEqual(await sim('linha 1\nX\nlinha 3\n', 'linha 1\nY\nlinha 3\n'), 'conflita');
   assert.strictEqual(await sim(null, 'linha 1\nY\nlinha 3\n'), 'conflita');
+  // arquivo que não existia na base e só um lado criou: sem conflito
+  assert.strictEqual(await W.simularArquivo({ cwd: r.dir, base: null, nosso: null, deles: Buffer.from('novo\n') }), 'sem_conflito');
   assert.strictEqual(await sim(null, 'linha 1\r\nlinha 2\r\nlinha 3\r\n'), 'sem_conflito'); // só fim de linha
   assert.strictEqual(await sim('a\0b', 'a\0c'), 'desconhecido');
 

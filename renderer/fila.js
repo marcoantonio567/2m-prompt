@@ -144,6 +144,7 @@ window.Fila = (() => {
         h('button', { class: vista === 'lista' ? 'active' : '', onclick: () => trocarVista('lista') }, '☰ Lista')) : null,
       noQuadro ? null : h('label', { class: 'check fila-todos', title: 'Mostrar as tarefas de todos os projetos' },
         h('input', { type: 'checkbox', checked: todos, onchange: (e) => { todos = e.target.checked; render(); } }), 'todos'),
+      limiteBtn(proj),
       h('button', { class: 'small', title: 'Testes que cada tarefa precisa passar antes de concluir', onclick: () => testesDialog(proj) }, '🧪 Testes'),
       h('button', { class: 'small', title: dados?.pausada ? 'Voltar a começar tarefas da fila' : 'Não começar tarefas novas (as que estão rodando continuam)',
         onclick: () => cmd('pausar', !dados?.pausada) }, dados?.pausada ? '▶ Retomar' : '⏸ Pausar'),
@@ -215,7 +216,7 @@ window.Fila = (() => {
         todos ? projNome(t.projectId) + ' · ' : '', agente,
         temWt ? ` · ⎇ ${t.worktree.branch}` : ` · base ${t.base}`,
         deps.length ? ` · depende de ${deps.map(d => '#' + d.numero + (d.estado === 'concluida' ? ' ✓' : '')).join(', ')}` : '',
-        t.efeitosExternos ? ' · ⚠ efeitos externos' : ''),
+        t.efeitosExternos ? ' · ⚠ efeitos externos' : '', ' ', integracaoChip(t)),
       t.motivo ? h('div', { class: 'fila-motivo' }, t.motivo) : null,
       blocosAtencao(t, btn),
       serios.length ? h('div', { class: 'fila-conflito' }, `⚠ ${serios.length} conflito(s) de arquivo: `, serios.slice(0, 4).map(c => `${c.arquivo} (${c.com})`).join('; '),
@@ -311,7 +312,7 @@ window.Fila = (() => {
       h('div', { class: 'kb' },
         coluna({ id: 'entrada', nome: 'Entrada', icone: '📥', sub: 'O que fazer. Arraste para um agente.' }, por.get('entrada').sort(ordem)),
         ags.map((a, i) => [coluna({ id: a.id, nome: a.nome, icone: a.icone }, por.get(a.id).sort(ordem), a), setaFluxo(proj, a, ags[i + 1])]),
-        coluna({ id: 'concluido', nome: 'Concluído', icone: '✓', sub: 'Aprovados por você na revisão' }, concluidos.slice(0, 30)),
+        coluna({ id: 'concluido', nome: 'Concluído', icone: '✓', sub: 'Aprovados na revisão. Mesclado ou não: veja o selo ⇄' }, concluidos.slice(0, 30)),
         h('div', { class: 'kb-add' }, h('button', { onclick: () => agenteDialog(proj, null), title: 'Nova lista: um agente com instruções próprias' }, '＋ Agente'))));
   }
 
@@ -359,7 +360,7 @@ window.Fila = (() => {
       ondblclick: () => historico(t),
     },
       h('div', { class: 'card-top' }, h('span', { class: 'fila-num' }, '#' + t.numero), h('span', { class: 'card-title', title: t.titulo }, t.titulo)),
-      h('div', { class: 'kb-linha' }, h('span', { class: `fila-pill c-${cor}` }, quemTrabalha && quemTrabalha.id !== ag?.id ? `${status} · ${quemTrabalha.nome}` : status), localChip(t),
+      h('div', { class: 'kb-linha' }, h('span', { class: `fila-pill c-${cor}` }, quemTrabalha && quemTrabalha.id !== ag?.id ? `${status} · ${quemTrabalha.nome}` : status), localChip(t), integracaoChip(t),
         t.efeitosExternos ? h('span', { class: 'kb-ext', title: 'Tem efeitos externos: pede confirmação a cada execução' }, '⚠') : null,
         noFluxo && prox && !t.fluxoParada ? h('span', { class: 'kb-prox', title: `Fluxo automático: quando ${et.nome} terminar com sucesso${con.testes && temTestes(t.projectId) ? ' e os testes passarem' : ''}, o cartão passa para ${prox.nome}` }, `⛓ → ${prox.icone} ${prox.nome}`) : null),
       trilha(t),
@@ -696,13 +697,113 @@ window.Fila = (() => {
     setTimeout(() => nome.focus(), 30);
   }
 
+  // ---------------- integração com a branch de destino (vem do Git, não de "Concluída")
+  // Selo com forma própria (cantos retos, ⇄) para não se confundir com o estado da tarefa (pílula)
+  // nem com o lugar (⎇ tracejado).
+  const INT_UI = {
+    mesclada: { cls: 'ok', ico: '✓', txt: 'mesclada' },
+    pendente: { cls: 'pend', ico: '↑', txt: 'pendente' },
+    conflito: { cls: 'conf', ico: '✕', txt: 'conflito' },
+    sem_mudancas: { cls: 'nada', ico: '∅', txt: 'nada a mesclar' },
+    desconhecido: { cls: 'desc', ico: '?', txt: 'desconhecido' },
+  };
+  const RI = (k) => dados?.rotulos?.integracao?.[k] || k;
+  const RM = (k) => dados?.rotulos?.metodo?.[k] || k;
+  const hora = (iso) => (iso ? new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '');
+  const verificadaEm = (t) => dados?.integracaoVerificadaEm?.[t.id] || t.integracao?.em || null;
+  const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+
+  function textoIntegracao(t) {
+    const i = t.integracao;
+    if (!i) return 'Integração ainda não verificada.';
+    const L = [];
+    L.push(`Integração com ${i.destino ? `“${i.destino}”${i.destinoSha ? ` (${i.destinoSha.slice(0, 7)})` : ''}` : '(sem branch de destino)'}: ${RI(i.estado)}`);
+    if (i.metodo) L.push('Prova: ' + RM(i.metodo));
+    if (i.motivo) L.push('Motivo: ' + i.motivo);
+    if (i.arquivos) L.push(`${plural(i.arquivos, 'arquivo alterado', 'arquivos alterados')} pela tarefa · ${i.noDestino || 0} já no destino · ${(i.pendentes || []).length} fora dele`);
+    if ((i.conflitantes || []).length) L.push('Daria conflito em: ' + i.conflitantes.join(', '));
+    if (i.naoCommitadas) L.push(`${plural(i.naoCommitadas, 'alteração não commitada', 'alterações não commitadas')} na worktree (precisam de commit antes de mesclar)`);
+    if (i.origem) L.push('Comparado pela ' + ({ worktree: 'pasta da worktree', branch: 'branch da tarefa (worktree removida)', commit_registrado: 'último commit registrado (worktree e branch removidas)' }[i.origem] || i.origem));
+    for (const a of i.avisos || []) L.push('⚠ ' + a);
+    if (i.ultimoConhecido) L.push(`Último estado comprovado: ${RI(i.ultimoConhecido.estado)}${i.ultimoConhecido.destino ? ` em “${i.ultimoConhecido.destino}”` : ''} (${hora(i.ultimoConhecido.em)})`);
+    if (verificadaEm(t)) L.push('Verificado em ' + hora(verificadaEm(t)));
+    return L.join('\n');
+  }
+
+  function integracaoChip(t) {
+    if (!t.worktree) return null;
+    const i = t.integracao;
+    const ui = i ? INT_UI[i.estado] || INT_UI.desconhecido : null;
+    const rotulo = !i ? '⇄ verificando…'
+      : i.estado === 'desconhecido' ? `⇄ ? ${i.destino ? i.destino + ': ' : ''}desconhecido`
+      : i.estado === 'sem_mudancas' ? `⇄ ${ui.ico} nada a mesclar`
+      : `⇄ ${i.destino}: ${ui.ico} ${ui.txt}`;
+    return h('span', {
+      class: `kb-int i-${ui ? ui.cls : 'nada'}`,
+      title: textoIntegracao(t) + '\n\nConcluir ou aprovar a revisão não mescla nada: este selo vem do estado real do Git.\nClique para verificar de novo, ver detalhes ou trocar a branch de destino.',
+      onclick: (e) => { e.stopPropagation(); menuIntegracao(e, t); },
+    }, rotulo);
+  }
+
+  function menuIntegracao(ev, t) {
+    const alvo = ev.currentTarget; // depois que o menu fecha, o evento não guarda mais o botão
+    showMenu(ev, [
+      { label: '↻  Verificar agora', action: () => verificarAgora(t) },
+      { label: '📋  Detalhes da integração', action: () => detalhesIntegracao(t) },
+      { label: '⇄  Trocar a branch de destino…', action: () => escolherDestino(alvo, t) },
+    ]);
+  }
+  async function verificarAgora(t) {
+    try { await api.fila.cmd('verificarIntegracao', t.id); } catch (e) { toast(limpo(e), true); return; }
+    await atualizarJa();
+    const i = porId(t.id)?.integracao;
+    if (i) toast(`#${t.numero}: ${RI(i.estado)}${i.destino ? ` em ${i.destino}` : ''}`);
+  }
+  async function escolherDestino(alvo, t) {
+    let r;
+    try { r = await api.fila.cmd('branchesDestino', t.id); } catch (e) { toast(limpo(e), true); return; }
+    const falso = { stopPropagation() {}, currentTarget: alvo && alvo.isConnected ? alvo : document.querySelector('#btn-fila') };
+    showMenu(falso, r.branches.length ? r.branches.slice(0, 25).map(b => ({
+      label: `${b === r.destino ? '●' : '○'}  ${b}${b === r.sugerido ? '  (de onde a worktree nasceu)' : ''}${b === r.atual ? '  (aberta no projeto)' : ''}`,
+      action: async () => {
+        try { await api.fila.cmd('definirDestino', t.id, b); } catch (e) { toast(limpo(e), true); return; }
+        await atualizarJa(); toast(`Destino de #${t.numero}: ${b}`);
+      },
+    })) : [{ label: 'Nenhuma outra branch local', action: () => {} }]);
+  }
+  function detalhesIntegracao(t) {
+    const i = t.integracao;
+    const lista = (titulo, itens, cls) => (itens || []).length ? [h('div', { class: 'fila-sec' }, titulo), h('ul', { class: 'fila-res' }, itens.map(f => h('li', { class: cls }, h('span', null, f))))] : null;
+    const m = openModal({
+      title: `Integração · #${t.numero} ${t.titulo}`,
+      body: [
+        h('pre', { class: 'fila-log small' }, textoIntegracao(t)),
+        i ? lista('Daria conflito', i.conflitantes, 'sit-falhou') : null,
+        i ? lista('Ainda não estão no destino', (i.pendentes || []).filter(f => !(i.conflitantes || []).includes(f)), 'sit-pendente') : null,
+        i ? lista('Não deu para simular (binário)', i.incertos, 'sit-desatualizado') : null,
+        h('div', { class: 'fila-nota' }, 'O app só lê o Git: não mescla, não commita, não faz push e não remove worktree. Para integrar, commite na worktree e mescle pelo ⎇ Git ou pelo terminal; o selo atualiza sozinho.'),
+      ],
+      foot: [h('button', { onclick: () => { m.close(); verificarAgora(t); } }, '↻ Verificar agora'), h('span', { class: 'spacer' }), h('button', { onclick: () => m.close() }, 'Fechar')],
+    });
+  }
+  // a janela voltou ao foco (talvez você tenha mesclado no terminal): reverifica, no máximo a cada 15 s
+  let ultimaPorFoco = 0;
+  function verificarIntegracoes() {
+    if (!dados || Date.now() - ultimaPorFoco < 15000) return;
+    ultimaPorFoco = Date.now();
+    api.fila.cmd('verificarIntegracao').then(() => atualizarJa()).catch(() => {});
+  }
+  window.addEventListener('focus', verificarIntegracoes);
+
   // para as abas do terminal e a lista de projetos: a sessão é de um cartão com worktree?
   function sessaoWorktree(s) {
     if (!s?.taskId) return null;
     const t = porId(s.taskId);
     if (!t?.worktree || t.worktree.removidaEm) return null;
     const ag = t.agenteColuna ? agentesDe(t.projectId).find(a => a.id === t.agenteColuna) : null;
-    return { numero: t.numero, titulo: t.titulo, branch: t.worktree.branch, pasta: t.worktree.pasta, agente: ag?.nome || '' };
+    const i = t.integracao;
+    return { numero: t.numero, titulo: t.titulo, branch: t.worktree.branch, pasta: t.worktree.pasta, agente: ag?.nome || '',
+      integracao: i ? `${RI(i.estado)}${i.destino ? ` (destino: ${i.destino})` : ''}` : 'ainda não verificada' };
   }
   const worktreesAtivas = (pid) => tarefas().filter(t => t.projectId === pid && !FINAIS.includes(t.estado) && t.worktree && !t.worktree.removidaEm).length;
 
@@ -906,12 +1007,77 @@ window.Fila = (() => {
     setTimeout(() => (d.prompt ? titulo : texto).focus(), 30);
   }
 
+  // ------------------------------------------------------------------ limite de agentes do projeto
+  // Um limite por projeto, sem teto somando todos: 10 aqui e 10 em outro projeto rodam juntos.
+  function limiteBtn(proj) {
+    const l = dados?.limites?.[proj.id];
+    if (!l) return null;
+    const esperando = tarefas().filter(t => t.projectId === proj.id && t.estado === 'na_fila').length;
+    return h('button', { class: 'small fila-lim' + (l.ativos > l.limite ? ' acima' : ''),
+      title: `Agentes trabalhando neste projeto agora: ${l.ativos} de no máximo ${l.limite}${l.personalizado ? '' : ' (padrão)'}.\nClique para mudar o limite deste projeto.`,
+      onclick: () => limiteDialog(proj) }, `👥 ${l.ativos}/${l.limite}`,
+      !l.livre && esperando ? h('span', { class: 'muted' }, ` · ${esperando} esperando vaga`) : null);
+  }
+  // avisos conforme o número: sem teto, mas sem esconder o preço
+  function avisosLimite(n, ativos, atual = n, esperando = 0) {
+    const A = [];
+    if (n > atual && n > ativos && esperando) A.push(['info', `Ao salvar, até ${Math.min(esperando, n - ativos)} tarefa(s) da fila que já podem começar começam na hora.`]);
+    if (n < ativos) A.push(['info', `Há ${ativos} agentes trabalhando agora. Nenhum é parado: o projeto só não começa tarefas novas até ficar abaixo de ${n}.`]);
+    if (n >= 4) A.push(['custo', `Custo e cota: cada agente consome tokens por conta própria. Com ${n} ao mesmo tempo, o gasto (ou o consumo do limite do seu plano) pode chegar a ${n}× o de um agente, e os limites de uso por minuto ou por janela de horas são atingidos mais rápido; quando isso acontece, os agentes ficam esperando ou param com erro.`]);
+    if (n >= 6) A.push(['desempenho', `Desempenho: cada agente é um terminal com o Claude ou Codex rodando, e cada tarefa tem a sua worktree (uma cópia dos arquivos do projeto no disco) e roda os testes do projeto. Com ${n}, espere mais uso de memória, CPU e disco, e o computador mais lento, principalmente se os testes forem pesados.`]);
+    if (n >= 6) A.push(['conflito', 'Conflitos: mais tarefas em paralelo no mesmo projeto significa mais chance de duas mexerem nos mesmos arquivos. O app continua avisando conflitos antes de concluir, mas resolvê-los (e revisar tudo) é trabalho seu: o gargalo passa a ser a revisão.']);
+    if (n >= 15) A.push(['alto', `${n} agentes é muito para uma máquina só e para uma pessoa revisar. Funciona, mas confira se é isso mesmo.`]);
+    A.push(['info', 'Testes de interface (mouse e teclado) continuam rodando um por vez, e os testes sem interface seguem o limite da máquina (🧪 Testes), qualquer que seja este número. Outros projetos não são afetados.']);
+    return A;
+  }
+  function limiteDialog(proj) {
+    const l = dados?.limites?.[proj.id] || { ativos: 0, limite: dados?.limitePadrao || 3, personalizado: false };
+    const padrao = dados?.limitePadrao || 3;
+    const num = h('input', { type: 'number', min: 1, step: 1, value: l.limite, inputmode: 'numeric', style: { width: '90px' } });
+    const usarPadrao = h('input', { type: 'checkbox', checked: !l.personalizado });
+    const erro = h('div', { class: 'fila-aviso err', style: { display: 'none' } });
+    const avisos = h('div', { class: 'fila-lim-avisos' });
+    const salvar = h('button', { class: 'primary' }, 'Salvar');
+    const ler = () => {
+      if (usarPadrao.checked) return { ok: true, n: padrao };
+      const t = String(num.value).trim();
+      if (!/^\d+$/.test(t) || Number(t) < 1 || !Number.isSafeInteger(Number(t))) return { ok: false, msg: 'Use um número inteiro, de 1 para cima.' };
+      return { ok: true, n: Number(t) };
+    };
+    const desenhar = () => {
+      if (usarPadrao.checked) num.value = padrao;
+      const r = ler();
+      erro.style.display = r.ok ? 'none' : ''; erro.textContent = r.ok ? '' : r.msg;
+      salvar.disabled = !r.ok;
+      avisos.replaceChildren(...(r.ok ? avisosLimite(r.n, l.ativos, l.limite, tarefas().filter(t => t.projectId === proj.id && t.estado === 'na_fila').length) : []).map(([tipo, txt]) => h('div', { class: 'fila-lim-aviso t-' + tipo }, h('b', null, { info: 'ℹ', custo: '💲', desempenho: '🖥', conflito: '⚠', alto: '⚠' }[tipo] + ' '), txt)));
+    };
+    // digitar um número já é escolher um limite próprio
+    num.addEventListener('input', () => { usarPadrao.checked = false; desenhar(); });
+    usarPadrao.addEventListener('change', desenhar);
+    salvar.onclick = async () => {
+      const r = ler(); if (!r.ok) return;
+      try { await api.fila.cmd('definirLimite', proj.id, usarPadrao.checked ? null : r.n); } catch (e) { toast(limpo(e), true, 8000); return; }
+      m.close(); await atualizarJa(); toast(`${proj.name}: até ${r.n} agente(s) ao mesmo tempo`);
+    };
+    const m = openModal({
+      title: `Agentes ao mesmo tempo · ${proj.name}`,
+      body: [
+        h('div', { class: 'hint', style: { marginTop: 0 } }, `Quantos agentes podem trabalhar ao mesmo tempo neste projeto. Cada projeto tem o seu limite: um não espera pelo outro. Trabalhando agora: ${l.ativos}.`),
+        h('div', { class: 'fila-lim-campo' }, h('label', null, 'Limite'), num,
+          h('label', { class: 'check' }, usarPadrao, `usar o padrão (${padrao})`)),
+        erro, avisos,
+      ],
+      foot: [h('span', { class: 'spacer' }), h('button', { onclick: () => m.close() }, 'Cancelar'), salvar],
+    });
+    desenhar();
+    setTimeout(() => { num.focus(); num.select(); }, 30);
+  }
+
   // ------------------------------------------------------------------ testes do projeto
   async function testesDialog(proj) {
     const lista = ((dados?.testesPorProjeto || {})[proj.id] || []).map(x => ({ ...x }));
     const rows = h('div', { class: 'fila-testes-edit' });
-    const cfg = { maxAgentes: 2, maxTestesSemInterface: 2, ...(dados?.config || {}) };
-    const maxA = h('input', { type: 'number', min: 1, max: 6, value: cfg.maxAgentes });
+    const cfg = { maxTestesSemInterface: 2, ...(dados?.config || {}) };
     const maxT = h('input', { type: 'number', min: 1, max: 8, value: cfg.maxTestesSemInterface });
     const linha = (x) => {
       const nome = h('input', { type: 'text', value: x.nome || '', placeholder: 'nome' });
@@ -941,18 +1107,17 @@ window.Fila = (() => {
           'Testes “usa mouse/teclado” vão para a fila de interface: um por vez e só depois que você libera.'),
         rows,
         h('button', { class: 'small', style: { marginTop: '6px' }, onclick: () => rows.append(linha({})) }, '＋ Teste'),
-        h('div', { class: 'fila-sec' }, 'Limites (todos os projetos)'),
+        h('div', { class: 'fila-sec' }, 'Limite da máquina (vale para todos os projetos)'),
         h('div', { class: 'row3 even' },
-          h('div', null, h('label', null, 'Agentes ao mesmo tempo'), maxA),
           h('div', null, h('label', null, 'Testes sem interface ao mesmo tempo'), maxT),
-          h('div', null)),
+          h('div', { class: 'hint', style: { gridColumn: 'span 2' } }, 'Os testes dividem a mesma CPU e memória, por isso este limite é um só. O de agentes é de cada projeto: botão 👥 na barra da fila.')),
       ],
       foot: [h('span', { class: 'spacer' }), h('button', { onclick: () => m.close() }, 'Cancelar'),
         h('button', { class: 'primary', onclick: async () => {
           const novos = [...rows.children].map(el => el.ler()).filter(x => x.nome.trim() || x.comando.trim());
           try {
             await api.fila.cmd('definirTestes', proj.id, novos);
-            await api.fila.cmd('configurar', { maxAgentes: maxA.value, maxTestesSemInterface: maxT.value });
+            await api.fila.cmd('configurar', { maxTestesSemInterface: maxT.value });
           } catch (e) { toast(limpo(e), true, 8000); return; }
           m.close(); atualizar(); toast('Testes salvos');
         } }, 'Salvar')],
@@ -1036,6 +1201,12 @@ window.Fila = (() => {
         testes || h('div', { class: 'hint' }, 'O projeto não tem testes obrigatórios definidos (⇶ Fila → 🧪 Testes).'),
         opcionais.length ? h('div', { class: 'hint' }, 'Opcionais: ', opcionais.map(e => `${e.nome}: ${RE(e.estado)}`).join(' · ')) : null,
         r.semTestesDefinidos && !FINAIS.includes(t.estado) ? h('label', { class: 'check' }, semTestes, 'Esta tarefa não precisa de testes obrigatórios (fica registrado no histórico)') : null,
+        h('div', { class: 'fila-sec' }, 'Integração com a branch de destino'),
+        h('div', { class: 'fila-rev-int' }, integracaoChip(t),
+          h('button', { class: 'small', onclick: async () => { await verificarAgora(t); m.close(); revisar(t); } }, '↻ Verificar agora'),
+          h('button', { class: 'small', onclick: (e) => escolherDestino(e.currentTarget, t) }, '⇄ Trocar destino'),
+          h('button', { class: 'small', onclick: () => detalhesIntegracao(porId(t.id) || t) }, '📋 Detalhes')),
+        h('div', { class: 'hint' }, (t.integracao ? textoIntegracao(t).split('\n').slice(0, 3).join(' · ') : 'Ainda não verificado.') + ' Concluir não muda isto: só um merge de verdade.'),
         h('div', { class: 'fila-sec' }, 'Conflitos de arquivos'), confEl,
         !FINAIS.includes(t.estado) ? [h('div', { class: 'fila-sec' }, 'Para concluir'), motivosEl,
           h('label', { class: 'check' }, aprovo, 'Revisei as mudanças e aprovo esta tarefa')] : null,
@@ -1053,5 +1224,6 @@ window.Fila = (() => {
     atualizarMotivos();
   }
 
-  return { init, render, novaTarefa, atualizar, abrir: () => alternar(true), sessaoWorktree, worktreesAtivas };
+  return { init, render, novaTarefa, atualizar, abrir: () => alternar(true), sessaoWorktree, worktreesAtivas,
+    verificarIntegracoes: () => { ultimaPorFoco = 0; verificarIntegracoes(); } };
 })();

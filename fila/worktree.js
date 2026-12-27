@@ -251,6 +251,8 @@ function criarWorktrees({ git = criarGit() } = {}) {
     const texto = (b) => (b || Buffer.alloc(0)).toString('utf8').replace(/\r\n/g, '\n');
     if (nosso == null && deles == null) return 'sem_conflito';
     if (nosso == null || deles == null) {
+      // não existia na base: só um lado criou o arquivo, não há o que conflitar
+      if (base == null) return 'sem_conflito';
       // um lado apagou: só não conflita se o outro não mudou nada
       const outro = nosso == null ? deles : nosso;
       return base && texto(base) === texto(outro) ? 'sem_conflito' : 'conflita';
