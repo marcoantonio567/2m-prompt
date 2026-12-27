@@ -193,9 +193,15 @@ function criarOrquestrador(opts) {
     const proj = projeto(t.projectId);
     if (!proj) throw new Error('O projeto desta tarefa não existe mais no app.');
     const wt = t.worktree;
-    const cmd = comandoAgente(t, proj, { pasta: wt.pasta, branch: wt.branch, baseTxt: wt.baseRef || wt.baseSha.slice(0, 7), continuar });
-    const titulo = `⇶ #${t.numero} ${t.titulo.length > 24 ? t.titulo.slice(0, 23) + '…' : t.titulo}`;
-    const meta = { projectId: t.projectId, kind: t.agente, title: titulo, model: t.modelo, effort: t.esforco, taskId: t.id };
+    // agente do quadro: as instruções dele e quem já trabalhou antes nesta pasta
+    const papel = t.agenteColuna ? F.acharAgente(store.estado, t.projectId, t.agenteColuna) : null;
+    const anteriores = [];
+    for (const x of (t.trabalhos || []).slice(0, -1)) if (anteriores[anteriores.length - 1] !== x.nome) anteriores.push(x.nome);
+    const cmd = comandoAgente(t, proj, { pasta: wt.pasta, branch: wt.branch, baseTxt: wt.baseRef || wt.baseSha.slice(0, 7), continuar, papel, anteriores });
+    const curto = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+    const titulo = papel ? `⇶ #${t.numero} ${papel.icone} ${curto(papel.nome, 18)}` : `⇶ #${t.numero} ${curto(t.titulo, 24)}`;
+    const meta = { projectId: t.projectId, kind: t.agente, title: titulo, model: t.modelo, effort: t.esforco, taskId: t.id,
+      agenteNome: papel?.nome || '', worktree: { pasta: wt.pasta, branch: wt.branch } };
     criando++;
     let r;
     try { r = await pty.criar({ file: cmd.file, args: cmd.args, cwd: wt.pasta, env: cmd.env, meta }); }
@@ -495,6 +501,35 @@ function criarOrquestrador(opts) {
     liberarExecucao: (execId) => { aplicar(e => F.transicionarExecucao(e, execId, 'na_fila', { confirmado: true, motivo: 'área de trabalho liberada por você' })); ciclo(); },
     cancelarExecucao: (execId) => encerrarExecucao(execId, 'cancelada', 'cancelado por você'),
     definirTestes: (projectId, lista) => { aplicar(e => ({ estado: F.definirTestes(e, projectId, lista), evento: { em: new Date().toISOString(), tipo: 'testes', projectId, nomes: (lista || []).map(x => x.nome) } })); },
+
+    // ---------------- quadro: listas de agentes por projeto
+    definirAgentes: (projectId, lista) => {
+      aplicar(e => ({ estado: F.definirAgentes(e, projectId, lista), evento: { em: new Date().toISOString(), tipo: 'agentes', projectId, nomes: (lista || []).map(x => x.nome) } }));
+      return F.agentesDoProjeto(store.estado, projectId);
+    },
+    mover: (id, coluna) => aplicar(e => F.moverTarefa(e, id, String(coluna))).tarefa,
+
+    // chama o agente da lista em que o cartão está. Sem worktree: entra na fila (o planejador cria a
+    // worktree e abre o agente, respeitando o limite e as dependências). Com worktree: abre uma sessão
+    // nova do agente nela, com as instruções dele; o trabalho dos agentes anteriores continua lá.
+    chamarAgente: async (id, { confirmado = false } = {}) => {
+      const t = exigir(id);
+      const { agente: ag } = F.chamarAgente(store.estado, id); // só valida (nada é gravado ainda)
+      if (t.worktree?.removidaEm) throw new F.ErroFila('A worktree deste cartão foi removida: use ⋯ → Repetir → recomeçar numa worktree nova.');
+      if (['parada', 'interrompida', 'erro'].includes(t.estado) && !confirmado) throw new F.ErroFila(`Chamar de novo o cartão #${t.numero} precisa da sua confirmação.`, 'confirmacao');
+      const reabrir = !!t.worktree && F.TAREFA_CHAMAR_DE_NOVO.includes(t.estado);
+      if (reabrir) {
+        if (t.efeitosExternos && !confirmado) throw new F.ErroFila(`O cartão #${t.numero} tem efeitos externos: confirme antes de cada execução.`, 'confirmacao');
+        const limite = { ...F.CONFIG_PADRAO, ...(store.estado.config || {}) }.maxAgentes;
+        if (store.estado.tarefas.filter(x => F.TAREFA_COM_AGENTE.includes(x.estado)).length >= limite) throw new F.ErroFila('O limite de agentes ao mesmo tempo foi atingido. Tente quando um terminar.');
+        if (!(await W.existe(t.worktree.pasta))) throw new F.ErroFila(`A pasta da worktree sumiu: ${t.worktree.pasta}`);
+      }
+      aplicar(e => F.chamarAgente(e, id));
+      if (reabrir) { await abrirAgente(id, { continuar: false }); return tarefa(id); }
+      aplicar(e => F.transicionar(e, id, 'na_fila', { confirmado: true, motivo: `chamar ${ag.nome}` }));
+      ciclo();
+      return tarefa(id);
+    },
 
     resolverDecisao: (id, decisaoId, escolha) => {
       const t = exigir(id);

@@ -20,6 +20,7 @@ function validar(estado) {
     ...novoEstado(), ...estado,
     config: { ...CONFIG_PADRAO, ...(estado.config || {}) },
     testesPorProjeto: estado.testesPorProjeto || {},
+    agentesPorProjeto: estado.agentesPorProjeto || {},
   };
 }
 

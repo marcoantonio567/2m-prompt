@@ -31,7 +31,7 @@ sem sair do app. Terminais integrados, Runserver do Django, Git, acessos de VPS 
 - [Git (commit e push)](#git-commit-e-push)
 - [Acessos (VPS e logins)](#-acessos-vps-e-logins-do-sistema)
 - [O próprio 2M Prompt como projeto](#o-próprio-2m-prompt-como-projeto)
-- [Fila de tarefas paralelas](#-fila-de-tarefas-paralelas)
+- [Quadro de agentes e fila de tarefas paralelas](#-quadro-de-agentes-e-fila-de-tarefas-paralelas)
 - [Reiniciar sem parar as sessões](#-reiniciar-sem-parar-as-sessões)
 - [Atalhos](#atalhos)
 - [Dados e privacidade](#dados-e-privacidade)
@@ -237,9 +237,30 @@ O app se cadastra sozinho como projeto **2M Prompt**, fixado no topo com um visu
 
 <p align="center"><img src="docs/screenshots/11-este-app.png" width="85%" alt="O próprio app como projeto"></p>
 
-## ⇶ Fila de tarefas paralelas
-Botão **⇶ Fila** no cabeçalho do projeto (ou ⋯ → **Enfileirar como tarefa** num prompt). Serve para pôr vários agentes
+## ⇶ Quadro de agentes e fila de tarefas paralelas
+Botão **⇶ Quadro** no cabeçalho do projeto (ou ⋯ → **Mandar para o quadro de agentes** num prompt). Serve para pôr vários agentes
 trabalhando ao mesmo tempo sem um mexer no que o outro está fazendo.
+
+### ▦ Quadro (uma lista por agente)
+- **Cada projeto tem os seus agentes**, e cada agente é uma lista do quadro. Em **＋ Agente** você escolhe nome, ícone e cor,
+  Claude ou Codex, modelo e esforço e, principalmente, as **instruções**: o que ele faz e como se comporta.
+  Há modelos prontos (Programador, Testador, Revisor, Documentador), e dá para copiar os agentes de outro projeto.
+  - **Pode alterar arquivos** desmarcado deixa o agente só lendo e relatando: no Claude, `Edit`/`Write`/`NotebookEdit` ficam
+    bloqueados; no Codex, o sandbox fica `read-only`. (Comandos do terminal ainda conseguem gravar, então a revisão continua valendo.)
+  - **Começar sozinho** chama o agente assim que um cartão é arrastado para a lista dele.
+  - ⋯ na lista: editar, mover para a esquerda ou a direita, duplicar, remover. Os cartões de um agente removido voltam para a Entrada.
+- **Cartões**: nascem em **📥 Entrada** (ou direto na lista de um agente) com o que precisa ser feito. Arraste o cartão para a lista de um agente
+  e clique em **▶ Chamar <agente>**. O agente abre numa aba, **na worktree do cartão**, recebendo as instruções dele mais o texto do cartão.
+  Depois arraste para o próximo agente: ele trabalha na mesma pasta e é avisado de quem veio antes (por exemplo, Programador → Testador → Revisor).
+  - Enquanto um agente ou um teste trabalha no cartão, ele não muda de lista; *Parar* libera.
+  - **✓ Concluído** só recebe cartões aprovados na **revisão**, com as mesmas regras da fila: testes obrigatórios valendo para os arquivos atuais e a sua aprovação.
+    Arrastar para lá abre a revisão.
+- **Onde cada coisa roda**: o cartão mostra `⎇ <branch>` (tracejado verde-água) quando tem worktree própria, ou "sem worktree ainda".
+  A aba do terminal de um cartão também ganha borda tracejada verde-água e ⎇, com a branch e a pasta na dica, e a lista de projetos mostra `⎇ n`.
+  O ponto colorido da aba e a pílula do cartão continuam mostrando o **estado** (rodando, sua vez, terminou): lugar e estado usam sinais diferentes.
+- **☰ Lista** mostra as mesmas tarefas no formato de lista, como antes.
+
+### Por baixo: a fila
 
 - **Uma worktree por tarefa**: cada tarefa ganha uma pasta e uma branch próprias (`2m/<n>-<título>`), criadas a partir da base
   escolhida (padrão: `HEAD`). Ficam em `%LOCALAPPDATA%\2M Prompt\wt\<projeto>\<n>`. A pasta do projeto não é tocada.
@@ -338,8 +359,8 @@ Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 
 | `preload.js` | Ponte segura (`contextIsolation` + `sandbox`) entre a interface e o processo principal |
 | `pty-host.js` | Segura os terminais num processo separado (sobrevive ao reiniciar o app) |
 | `mcp-server.js` | Servidor MCP (`listar_projetos`, `listar_prompts`, `adicionar_prompts`) usado pelo Claude Code / Codex |
-| `fila/` | Fila de tarefas paralelas: `estados.js` (regras, sem efeitos), `store.js` (gravação), `bloqueios.js`, `worktree.js` (Git) e `orquestrador.js` |
-| `renderer/fila.js` | Interface da fila (tarefas, testes de interface, revisão) |
+| `fila/` | Fila de tarefas paralelas e quadro de agentes: `estados.js` (regras, sem efeitos, incluindo agentes, listas e mover/chamar), `store.js` (gravação), `bloqueios.js`, `worktree.js` (Git) e `orquestrador.js` |
+| `renderer/fila.js` | Interface do quadro de agentes e da fila (listas, cartões, testes de interface, revisão) |
 | `test/` | Testes dos avisos das sessões, da escolha de modelo/esforço e da fila, esta com repositórios Git temporários (`npm test`) |
 | `launcher.js` | Repassa o prompt intacto quando abre no Windows Terminal |
 | `renderer/` | Interface (HTML/CSS/JS + xterm.js) |

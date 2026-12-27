@@ -176,6 +176,7 @@ function renderProjects() {
           title: `${nGit} arquivo(s) alterado(s) esperando commit — clique para commitar`,
           onclick: (e) => { e.preventDefault(); e.stopPropagation(); selectProject(p.id); gitDialog(); },
         }, `⎇ ${nGit} p/ commit`) : null,
+        (() => { const n = window.Fila?.worktreesAtivas?.(p.id) || 0; return n ? h('span', { class: 'n-wt', title: `${n} cartão(ões) do quadro trabalhando em worktree própria (fora da pasta do projeto)` }, `⎇ ${n}`) : null; })(),
         srv ? h('a', { class: 'n-server', href: '#', title: `Abrir ${djangoUrl(srv)} no navegador`, onclick: (e) => { e.preventDefault(); e.stopPropagation(); openUrl(djangoUrl(srv)); } }, `▶ :${srv.port}`) : null,
         p.self && appUpdated ? h('span', { class: 'n-update', title: 'O código mudou: clique em ↻ Aplicar mudanças' }, '⟳ atualizado') : null,
       ),
@@ -393,7 +394,7 @@ function cardMenu(e, p) {
     isAI(p) ? { label: '👤  Marcar como meu', action: () => { p.source = 'manual'; save(); renderAll(); } }
             : { label: '✨  Marcar como feito por IA', action: () => { p.source = 'ia'; p.ai = p.ai || { origin: 'ia', at: p.createdAt }; save(); renderAll(); } },
     { label: '📋  Copiar texto', action: () => api.clipboardWrite(p.body).then(() => toast('Texto copiado')) },
-    { label: '⇶  Enfileirar como tarefa (worktree própria)…', action: () => window.Fila?.novaTarefa({ prompt: p }) },
+    { label: '⇶  Mandar para o quadro de agentes (worktree própria)…', action: () => window.Fila?.novaTarefa({ prompt: p }) },
     ...(others.length ? [{ label: '↪  Mover para outro projeto…', action: () => movePrompt(p) }] : []),
     '-',
     { label: '🗑  Excluir', danger: true, action: () => deletePrompt(p) },
@@ -1261,15 +1262,19 @@ function renderTerminals() {
   if (clearSeenAttn()) { renderProjects(); updateWindowTitle(); }
 
   const actTip = (s) => (s.busy ? ' — rodando…' : s.asking || s.attn === 'wait' ? ' — precisa de você' : s.bgAgents ? ` — rodando ${s.bgAgents} agente${s.bgAgents > 1 ? 's' : ''}${s.bgAgentNames?.length ? ': ' + s.bgAgentNames.join(', ') : ''}…` : s.attn === 'done' ? ' — terminou' : '');
-  $('#term-tabs').replaceChildren(...mine.map(s => h('div', {
-    class: `ttab ${s.kind}` + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead') + (s.busy ? ' busy' : s.asking || s.attn === 'wait' ? ' attn-wait' : s.bgAgents ? ' agent' : s.attn ? ' attn-' + s.attn : ''),
-    title: s.alive ? s.title + (Models.choiceText(s) ? ` (${Models.choiceText(s)})` : '') + actTip(s) : s.title + ' (encerrada)',
+  // sessão de um cartão do quadro: roda numa worktree Git própria, não na pasta principal do projeto.
+  // A marca (⎇ + borda tracejada) mostra o LUGAR; o ponto continua mostrando a ATIVIDADE.
+  const wtOf = (s) => window.Fila?.sessaoWorktree?.(s) || null;
+  const wtTip = (w) => w ? `\n⎇ Worktree do cartão #${w.numero}${w.agente ? ` · agente ${w.agente}` : ''}\nbranch ${w.branch}\n${w.pasta}` : '\nPasta principal do projeto';
+  $('#term-tabs').replaceChildren(...mine.map(s => { const w = wtOf(s); return h('div', {
+    class: `ttab ${s.kind}` + (w ? ' wt' : '') + (s.id === active ? ' active' : '') + (s.alive ? '' : ' dead') + (s.busy ? ' busy' : s.asking || s.attn === 'wait' ? ' attn-wait' : s.bgAgents ? ' agent' : s.attn ? ' attn-' + s.attn : ''),
+    title: (s.alive ? s.title + (Models.choiceText(s) ? ` (${Models.choiceText(s)})` : '') + actTip(s) : s.title + ' (encerrada)') + (['claude', 'codex'].includes(s.kind) || w ? wtTip(w) : ''),
     onclick: () => activateSession(s.id),
     onauxclick: (e) => { if (e.button === 1) closeSession(s.id); },
-  }, h('span', { class: 'dot' }), h('span', { class: 'ttl' }, s.title),
+  }, h('span', { class: 'dot' }), w ? h('span', { class: 'wtb' }, '⎇') : null, h('span', { class: 'ttl' }, s.title),
     s.kind === 'django' && s.alive ? h('button', { class: 'x', title: `Abrir ${djangoUrl(s)} no navegador`, onclick: (e) => { e.stopPropagation(); openUrl(djangoUrl(s)); } }, '↗') : null,
     s.kind === 'django' ? h('button', { class: 'x', title: s.alive ? 'Reiniciar (migrate + runserver)' : 'Rodar de novo (migrate + runserver)', onclick: (e) => { e.stopPropagation(); restartDjango(s); } }, '↻') : null,
-    h('button', { class: 'x', title: 'Fechar', onclick: (e) => { e.stopPropagation(); closeSession(s.id); } }, '×'))));
+    h('button', { class: 'x', title: 'Fechar', onclick: (e) => { e.stopPropagation(); closeSession(s.id); } }, '×')); }));
 
   for (const s of sessions.values()) s.pane.style.display = s.id === active ? '' : 'none';
   $('#term-empty').classList.toggle('hidden', !!active);

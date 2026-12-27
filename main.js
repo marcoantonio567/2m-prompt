@@ -817,14 +817,29 @@ function parseArgsMain(str) {
   return out;
 }
 
-function filaComandoAgente(t, proj, { pasta, branch, baseTxt, continuar }) {
+// agente do quadro que só lê: sem as ferramentas de edição (Claude) ou com o sandbox só leitura (Codex)
+const FILA_SO_LEITURA_CLAUDE = ['Edit', 'Write', 'NotebookEdit'];
+function codexSoLeitura(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '-s' || a === '--sandbox') { i++; continue; }
+    if (/^--sandbox=/.test(a) || ['--full-auto', '--dangerously-bypass-approvals-and-sandbox', '--yolo'].includes(a)) continue;
+    out.push(a);
+  }
+  return [...out, '--sandbox', 'read-only'];
+}
+
+function filaComandoAgente(t, proj, { pasta, branch, baseTxt, continuar, papel = null, anteriores = [] }) {
   const Models = require('./renderer/models.js');
   const settings = (loadState() || {}).settings || {};
   const kind = t.agente === 'codex' ? 'codex' : 'claude';
   const bin = (settings[kind + 'Path'] || '').trim() || detected[kind] || which(kind);
   if (!bin) throw new Error(`Não encontrei o ${kind === 'codex' ? 'Codex' : 'Claude Code'}. Informe o caminho em ⚙ Configurações.`);
   let args = Models.applyChoice(kind, parseArgsMain(proj.args?.[kind] || ''), { model: t.modelo, effort: t.esforco });
-  if (kind === 'claude') args = [...args, '--disallowedTools', ...FILA_PROIBIDOS];
+  const soLeitura = papel && papel.podeEditar === false;
+  if (kind === 'claude') args = [...args, '--disallowedTools', ...FILA_PROIBIDOS, ...(soLeitura ? FILA_SO_LEITURA_CLAUDE : [])];
+  else if (soLeitura) args = codexSoLeitura(args);
   let colarDepois = null;
   if (continuar) {
     args = kind === 'claude' ? [...args, '--continue'] : [...args, 'resume', '--last'];
@@ -838,11 +853,20 @@ function filaComandoAgente(t, proj, { pasta, branch, baseTxt, continuar }) {
       '- não faça commit, merge, rebase, push, reset, checkout, stash nem apague branches: uma pessoa revisa e integra;',
       '- não instale dependências (npm, pip etc.); se faltar algo, pare e explique o que precisa;',
       '- não faça nada com efeito fora desta máquina (deploy, SSH, e-mails, APIs de produção) sem perguntar antes;',
-      '- ao terminar, resuma o que mudou e como testar.',
+      soLeitura
+        ? '- você NÃO pode criar, alterar nem apagar arquivos: só ler, rodar comandos de verificação e relatar o que encontrou;'
+        : null,
+      '- ao terminar, resuma o que ' + (soLeitura ? 'encontrou' : 'mudou e como testar') + '.',
+      ...(papel ? [
+        '',
+        `Seu papel nesta tarefa: ${papel.nome}.`,
+        ...(papel.instrucoes ? ['Como você deve trabalhar:', papel.instrucoes] : []),
+      ] : []),
+      ...(anteriores.length ? ['', `Antes de você, já trabalharam nesta pasta: ${anteriores.join(' → ')}. Veja o que já mudou com "git status" e "git diff".`] : []),
       '',
       'Tarefa:',
       t.prompt,
-    ].join('\n');
+    ].filter(x => x != null).join('\n');
     if (texto.length > 24000) colarDepois = texto;
     else args = kind === 'claude' ? [texto, ...args] : [...args, texto];
   }

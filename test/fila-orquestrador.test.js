@@ -34,13 +34,14 @@ function cenario() {
     matar: () => {},
     listar: async () => [],
   };
-  const montar = (extra = {}) => criarOrquestrador({
+  const montar = (extra = {}, outras = {}) => criarOrquestrador({
     dirFila: path.join(raiz, 'fila'), pastaWorktrees: path.join(raiz, 'wt'),
     lerApp: () => ({ projects: [{ id: 'p1', name: 'Proj', path: repo }], settings: {} }),
     pty: { ...pty, ...extra },
     comandoAgente: (t, proj, o) => ({ file: 'agente-falso', args: [o.continuar ? '--continue' : t.prompt], env: {} }),
     ambienteTeste: async () => ({}),
     matarArvore: async () => {},
+    ...outras,
   });
   return { raiz, repo, criados, montar };
 }
@@ -195,4 +196,73 @@ test('conflito: as duas tarefas mudam a mesma linha → decisão pendente impede
   assert.ok(d);
   await o.comando('resolverDecisao', b.id, d.id, 'seguir');
   assert.ok(est(b.id).conflitos.every(x => x.aceito));
+});
+
+test('quadro: Programador e depois Testador trabalham no mesmo cartão, na mesma worktree, com as instruções de cada um', { skip: !temGit }, async () => {
+  const c = cenario();
+  const chamadas = [];
+  const o = c.montar({}, {
+    comandoAgente: (t, proj, opc) => { chamadas.push({ agente: t.agente, papel: opc.papel, anteriores: opc.anteriores, pasta: opc.pasta }); return { file: 'agente-falso', args: [t.prompt], env: {} }; },
+  });
+  await o.iniciar();
+  const [dev, qa] = await o.comando('definirAgentes', 'p1', [
+    { nome: 'Programador', ferramenta: 'claude', instrucoes: 'implemente' },
+    { nome: 'Testador', ferramenta: 'codex', podeEditar: false, instrucoes: 'teste sem corrigir' },
+  ]);
+  const t = await o.comando('criar', { projectId: 'p1', titulo: 'Login', prompt: 'arrumar o login', enfileirar: false, coluna: 'entrada' });
+  const est = () => o.publico().tarefas.find(x => x.id === t.id);
+  await new Promise(r => setTimeout(r, 150));
+  assert.strictEqual(est().estado, 'rascunho'); // cartão na Entrada não roda sozinho
+  assert.strictEqual(c.criados.length, 0);
+
+  await o.comando('mover', t.id, dev.id);
+  await o.comando('chamarAgente', t.id);
+  await esperar(() => est().estado === 'agente');
+  const wt = est().worktree;
+  assert.strictEqual(chamadas[0].papel.nome, 'Programador');
+  assert.strictEqual(chamadas[0].agente, 'claude');
+  assert.deepStrictEqual(chamadas[0].anteriores, []);
+  assert.strictEqual(c.criados.at(-1).meta.worktree.branch, wt.branch); // a aba sabe que está numa worktree
+
+  // enquanto o agente trabalha, o cartão não muda de lista
+  await assert.rejects(o.comando('mover', t.id, qa.id), /pare antes/);
+  fs.writeFileSync(path.join(wt.pasta, 'app.txt'), 'um\nDOIS\ntres\n');
+  await o.comando('atividade', t.id, 'terminou');
+  assert.strictEqual(est().estado, 'agente_terminou');
+
+  await o.comando('mover', t.id, qa.id);
+  await o.comando('chamarAgente', t.id);
+  assert.strictEqual(est().estado, 'agente');
+  assert.strictEqual(chamadas.length, 2);
+  assert.strictEqual(chamadas[1].papel.nome, 'Testador');
+  assert.strictEqual(chamadas[1].papel.podeEditar, false);
+  assert.strictEqual(chamadas[1].agente, 'codex');
+  assert.deepStrictEqual(chamadas[1].anteriores, ['Programador']);
+  assert.strictEqual(path.resolve(chamadas[1].pasta), path.resolve(wt.pasta)); // mesma worktree: vê o que o primeiro fez
+  assert.strictEqual(est().worktree.branch, wt.branch);
+  assert.strictEqual(fs.readFileSync(path.join(wt.pasta, 'app.txt'), 'utf8'), 'um\nDOIS\ntres\n');
+
+  // o projeto principal não foi tocado
+  assert.strictEqual(sh(c.repo, 'status', '--porcelain'), '');
+  assert.strictEqual(sh(c.repo, 'rev-list', '--count', 'HEAD'), '1');
+  // e o caminho do cartão ficou no diário
+  const acoes = (await o.comando('eventos', t.id)).map(e => e.acao).filter(Boolean);
+  assert.ok(acoes.some(a => /Entrada → Programador/.test(a)));
+  assert.ok(acoes.some(a => /Programador → Testador/.test(a)));
+});
+
+test('quadro: chamar de novo um cartão interrompido pede confirmação', { skip: !temGit }, async () => {
+  const c = cenario();
+  const o1 = c.montar();
+  await o1.iniciar();
+  const [dev] = await o1.comando('definirAgentes', 'p1', [{ nome: 'Programador' }]);
+  const t = await o1.comando('criar', { projectId: 'p1', prompt: 'x', enfileirar: false, coluna: dev.id });
+  await o1.comando('chamarAgente', t.id);
+  await esperar(() => o1.publico().tarefas[0].estado === 'agente');
+  const o2 = c.montar(); // reiniciou sem as sessões
+  await o2.iniciar();
+  assert.strictEqual(o2.publico().tarefas[0].estado, 'interrompida');
+  await assert.rejects(o2.comando('chamarAgente', t.id), /confirmação/);
+  await o2.comando('chamarAgente', t.id, { confirmado: true });
+  assert.strictEqual(o2.publico().tarefas[0].estado, 'agente');
 });

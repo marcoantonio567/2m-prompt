@@ -86,7 +86,7 @@ const agoraIso = () => new Date().toISOString();
 const novoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 function novoEstado() {
-  return { versao: 1, proximoNumero: 1, pausada: false, config: { ...CONFIG_PADRAO }, tarefas: [], execucoes: [], testesPorProjeto: {} };
+  return { versao: 1, proximoNumero: 1, pausada: false, config: { ...CONFIG_PADRAO }, tarefas: [], execucoes: [], testesPorProjeto: {}, agentesPorProjeto: {} };
 }
 
 const acharTarefa = (estado, id) => estado.tarefas.find(t => t.id === id) || null;
@@ -130,6 +130,9 @@ function criarTarefa(estado, dados, { agora = agoraIso(), id = novoId() } = {}) 
     efeitosExternos: !!dados.efeitosExternos,
     semTestesObrigatorios: false,
     estado: enfileirar ? 'na_fila' : 'rascunho',
+    coluna: String(dados.coluna || COLUNA_ENTRADA), // lista do quadro: 'entrada' ou o id de um agente
+    agenteColuna: null,  // o agente do quadro que roda (ou rodou por último) neste cartão
+    trabalhos: [],       // [{ agenteId, nome, em }] agentes do quadro chamados neste cartão
     motivo: '',
     criadaEm: agora, atualizadaEm: agora,
     worktree: null,      // { pasta, branch, baseSha, baseRef, criadaEm }
@@ -492,6 +495,101 @@ function reconciliar(estado, sessoes, { agora = agoraIso() } = {}) {
   return { estado: novo, eventos };
 }
 
+// ------------------------------------------------------------ quadro: agentes por projeto
+// Cada projeto tem as suas listas; cada lista é um agente (nome, ferramenta, modelo, instruções de
+// comportamento, se pode alterar arquivos). A primeira lista ("Entrada") e a última ("Concluído") são
+// fixas. O cartão é uma tarefa da fila: chamar o agente da lista abre a sessão na worktree do cartão,
+// então vários agentes trabalham um depois do outro na mesma pasta. Concluir continua sendo pela revisão.
+const COLUNA_ENTRADA = 'entrada';
+const COLUNA_CONCLUIDO = 'concluido';
+const CORES_AGENTE = ['laranja', 'azul', 'verde', 'roxo', 'amarelo', 'vermelho', 'cinza'];
+const MAX_AGENTES_PROJETO = 12;
+// estados em que algo do app está trabalhando no cartão: não dá para mover nem chamar outro agente
+const TAREFA_OCUPADA = ['preparando', 'agente', 'esperando_voce', 'testando'];
+// estados em que o cartão já tem worktree e o agente da lista pode abrir de novo nela
+const TAREFA_CHAMAR_DE_NOVO = ['parada', 'interrompida', 'erro', 'agente_terminou', 'testes_falharam', 'aguardando_revisao'];
+
+function normalizarAgente(x, i = 0) {
+  const nome = String(x?.nome || '').trim().slice(0, 40);
+  if (!nome) throw new ErroFila(`Agente ${i + 1}: falta o nome.`);
+  if ([COLUNA_ENTRADA, COLUNA_CONCLUIDO].includes(String(x.id || ''))) throw new ErroFila(`Agente “${nome}”: identificador reservado.`);
+  return {
+    id: String(x.id || '').trim() || novoId(),
+    nome,
+    icone: Array.from(String(x.icone || '').trim()).slice(0, 2).join('') || '🤖',
+    cor: CORES_AGENTE.includes(x.cor) ? x.cor : CORES_AGENTE[i % CORES_AGENTE.length],
+    ferramenta: x.ferramenta === 'codex' ? 'codex' : 'claude',
+    modelo: String(x.modelo || ''), esforco: String(x.esforco || ''),
+    instrucoes: String(x.instrucoes || '').trim().slice(0, 20000),
+    podeEditar: x.podeEditar !== false,
+    autoIniciar: !!x.autoIniciar,
+  };
+}
+
+const agentesDoProjeto = (estado, projectId) => (estado.agentesPorProjeto || {})[projectId] || [];
+const acharAgente = (estado, projectId, id) => agentesDoProjeto(estado, projectId).find(a => a.id === id) || null;
+
+function definirAgentes(estado, projectId, lista) {
+  if (!projectId) throw new ErroFila('Projeto não informado.');
+  const agentes = (lista || []).map(normalizarAgente);
+  if (agentes.length > MAX_AGENTES_PROJETO) throw new ErroFila(`No máximo ${MAX_AGENTES_PROJETO} agentes por projeto.`);
+  const nomes = new Set(), ids = new Set();
+  for (const a of agentes) {
+    if (nomes.has(a.nome.toLowerCase())) throw new ErroFila(`Há dois agentes chamados “${a.nome}”.`);
+    if (ids.has(a.id)) throw new ErroFila('Dois agentes com o mesmo identificador.');
+    nomes.add(a.nome.toLowerCase()); ids.add(a.id);
+  }
+  // tirar um agente com cartão trabalhando deixaria a sessão sem lista
+  for (const antigo of agentesDoProjeto(estado, projectId)) {
+    if (ids.has(antigo.id)) continue;
+    const ocupado = estado.tarefas.find(t => t.projectId === projectId && t.coluna === antigo.id && (TAREFA_OCUPADA.includes(t.estado) || ['na_fila', 'bloqueada'].includes(t.estado)));
+    if (ocupado) throw new ErroFila(`O agente “${antigo.nome}” está com o cartão ${rotulo(ocupado)} em andamento: pare ou tire da fila antes de removê-lo.`);
+  }
+  return { ...estado, agentesPorProjeto: { ...(estado.agentesPorProjeto || {}), [projectId]: agentes } };
+}
+
+// a lista em que o cartão aparece: concluído vai para "Concluído"; agente removido volta para "Entrada"
+function colunaDe(estado, t) {
+  if (t.estado === 'concluida') return COLUNA_CONCLUIDO;
+  if (t.coluna && t.coluna !== COLUNA_ENTRADA && acharAgente(estado, t.projectId, t.coluna)) return t.coluna;
+  return COLUNA_ENTRADA;
+}
+function nomeColuna(estado, projectId, coluna) {
+  if (coluna === COLUNA_ENTRADA) return 'Entrada';
+  if (coluna === COLUNA_CONCLUIDO) return 'Concluído';
+  return acharAgente(estado, projectId, coluna)?.nome || 'lista removida';
+}
+
+function moverTarefa(estado, id, coluna, { agora = agoraIso() } = {}) {
+  const t = exigirTarefa(estado, id);
+  if (TAREFA_FINAL.includes(t.estado)) throw new ErroFila(`O cartão ${rotulo(t)} já está ${TAREFA[t.estado].toLowerCase()}.`, 'estado');
+  if (coluna === COLUNA_CONCLUIDO) throw new ErroFila('Para concluir, abra a revisão do cartão: só vai para “Concluído” com os testes e a sua aprovação.', 'conclusao');
+  if (coluna !== COLUNA_ENTRADA && !acharAgente(estado, t.projectId, coluna)) throw new ErroFila('Essa lista não existe neste projeto.', 'nao_encontrada');
+  if (TAREFA_OCUPADA.includes(t.estado)) throw new ErroFila(`Tem um agente ou teste trabalhando no cartão ${rotulo(t)}: pare antes de mover.`, 'estado');
+  if (['na_fila', 'bloqueada'].includes(t.estado)) throw new ErroFila(`O cartão ${rotulo(t)} está na fila para rodar: tire da fila antes de mover.`, 'estado');
+  const de = colunaDe(estado, t);
+  if (de === coluna) return { estado, tarefa: t, evento: null };
+  const nova = { ...t, coluna, atualizadaEm: agora };
+  const acao = `movido: ${nomeColuna(estado, t.projectId, de)} → ${nomeColuna(estado, t.projectId, coluna)}`;
+  return { estado: trocarTarefa(estado, nova), tarefa: nova, evento: { em: agora, tipo: 'tarefa', id, numero: t.numero, acao } };
+}
+
+// o agente da lista vai trabalhar no cartão: ferramenta, modelo e esforço passam a ser os dele
+function chamarAgente(estado, id, { agora = agoraIso() } = {}) {
+  const t = exigirTarefa(estado, id);
+  const coluna = colunaDe(estado, t);
+  const ag = acharAgente(estado, t.projectId, coluna);
+  if (!ag) throw new ErroFila('Ponha o cartão na lista de um agente para chamá-lo.', 'estado');
+  if (TAREFA_FINAL.includes(t.estado)) throw new ErroFila(`O cartão ${rotulo(t)} já está ${TAREFA[t.estado].toLowerCase()}.`, 'estado');
+  if (TAREFA_OCUPADA.includes(t.estado)) throw new ErroFila(`Já tem um agente ou teste trabalhando no cartão ${rotulo(t)}.`, 'estado');
+  if (['na_fila', 'bloqueada'].includes(t.estado)) throw new ErroFila(`O cartão ${rotulo(t)} já está na fila.`, 'estado');
+  if (t.estado === 'conflito') throw new ErroFila(`O cartão ${rotulo(t)} tem uma decisão sua pendente.`, 'estado');
+  const trabalhos = [...(t.trabalhos || []), { agenteId: ag.id, nome: ag.nome, em: agora }].slice(-50);
+  const nova = { ...t, coluna: ag.id, agenteColuna: ag.id, agente: ag.ferramenta, modelo: ag.modelo, esforco: ag.esforco, trabalhos, atualizadaEm: agora };
+  return { estado: trocarTarefa(estado, nova), tarefa: nova, agente: ag,
+    evento: { em: agora, tipo: 'tarefa', id, numero: t.numero, acao: `agente “${ag.nome}” chamado` } };
+}
+
 // ------------------------------------------------------------ nomes
 function slug(texto, max = 40) {
   const s = String(texto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
@@ -508,4 +606,6 @@ module.exports = {
   normalizarTeste, definirTestes, testesDoProjeto, criarExecucao, transicionarExecucao, atualizarExecucao,
   ultimaExecucao, execucaoVale, resumoTestes, avaliarConclusao,
   planejar, bloqueiosDe, reconciliar, slug, nomeBranch,
+  COLUNA_ENTRADA, COLUNA_CONCLUIDO, CORES_AGENTE, TAREFA_OCUPADA, TAREFA_CHAMAR_DE_NOVO,
+  normalizarAgente, agentesDoProjeto, acharAgente, definirAgentes, colunaDe, nomeColuna, moverTarefa, chamarAgente,
 };

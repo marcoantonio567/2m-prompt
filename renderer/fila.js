@@ -8,6 +8,8 @@ window.Fila = (() => {
   let aberta = false;
   let aba = 'tarefas';     // 'tarefas' | 'interface' | 'encerradas'
   let todos = false;       // todos os projetos ou só o atual
+  let vista = localStorage.getItem('fila.vista') === 'lista' ? 'lista' : 'quadro'; // quadro de agentes ou lista
+  let arrastando = null;   // id do cartão sendo arrastado no quadro
 
   const limpo = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
   async function cmd(nome, ...args) {
@@ -41,15 +43,20 @@ window.Fila = (() => {
     try { dados = await api.fila.iniciar(); erroInicio = null; }
     catch (e) { erroInicio = limpo(e); }
     render();
+    try { renderTerminals(); renderProjects(); } catch {}
   }
 
   let atualizando = null;
   function atualizar() {
     clearTimeout(atualizando);
-    atualizando = setTimeout(async () => {
-      try { dados = await api.fila.cmd('estado'); erroInicio = null; } catch (e) { erroInicio = limpo(e); }
-      render();
-    }, 80);
+    atualizando = setTimeout(atualizarJa, 80);
+  }
+  async function atualizarJa() {
+    clearTimeout(atualizando);
+    try { dados = await api.fila.cmd('estado'); erroInicio = null; } catch (e) { erroInicio = limpo(e); }
+    render();
+    // as abas e a lista de projetos mostram quem está numa worktree
+    try { renderTerminals(); renderProjects(); } catch {}
   }
 
   function alternar(abrir = !aberta) { aberta = abrir; render(); }
@@ -77,21 +84,35 @@ window.Fila = (() => {
   }
 
   // ------------------------------------------------------------------ render
+  // o quadro precisa de largura: enquanto aberto, o painel ocupa o espaço e o terminal fica à direita
+  let largoAtual = null;
+  function aplicarLargura(largo) {
+    if (largo === largoAtual) return;
+    largoAtual = largo;
+    const base = (state.promptsWidth || 470) + 'px';
+    document.documentElement.style.setProperty('--prompts-w', largo ? `max(${base}, calc(100vw - 225px - 460px))` : base);
+  }
+  function trocarVista(v) { vista = v; localStorage.setItem('fila.vista', v); render(); }
+
   function render() {
     const proj = currentProject();
     const btn = $('#btn-fila');
     if (btn) {
       const minhas = tarefas().filter(t => t.projectId === proj?.id && !FINAIS.includes(t.estado));
       const voce = minhas.filter(precisaDeVoce).length;
-      btn.textContent = minhas.length ? `⇶ Fila · ${minhas.length}` : '⇶ Fila';
+      btn.textContent = minhas.length ? `⇶ Quadro · ${minhas.length}` : '⇶ Quadro';
       btn.classList.toggle('attn', voce > 0);
-      btn.title = voce ? `Fila de tarefas: ${voce} precisa(m) de você` : 'Fila de tarefas paralelas: cada tarefa numa worktree própria, com testes e revisão';
+      btn.title = voce ? `Quadro de agentes: ${voce} cartão(ões) precisa(m) de você` : 'Quadro de agentes: cada lista é um agente; cada cartão roda numa worktree própria, com testes e revisão';
     }
     const panel = $('#prompts-panel');
     const view = $('#fila-view');
     panel.classList.toggle('fila-aberta', aberta && !!proj);
     view.classList.toggle('hidden', !(aberta && proj));
+    const noQuadro = aberta && !!proj && vista === 'quadro' && aba === 'tarefas';
+    view.classList.toggle('com-quadro', noQuadro);
+    aplicarLargura(noQuadro);
     if (!aberta || !proj) return;
+    if (noQuadro) todos = false; // o quadro é sempre do projeto aberto
 
     const escopo = tarefas().filter(t => todos || t.projectId === proj.id);
     const ativas = escopo.filter(t => !FINAIS.includes(t.estado)).sort((a, b) => b.numero - a.numero);
@@ -101,19 +122,23 @@ window.Fila = (() => {
 
     const cab = h('div', { class: 'fila-head' },
       h('div', { class: 'fila-title' },
-        h('h1', null, '⇶ Fila de tarefas'),
+        h('h1', null, noQuadro ? '⇶ Quadro de agentes' : '⇶ Fila de tarefas'),
         h('div', { class: 'fila-sub' }, todos ? 'todos os projetos' : proj.name, dados?.pausada ? h('span', { class: 'fila-pausada' }, ' · ⏸ pausada') : null)),
       h('div', { class: 'proj-actions' },
         h('button', { class: 'small', title: 'Voltar para os prompts', onclick: () => alternar(false) }, '← Prompts'),
-        h('button', { class: 'primary small', onclick: () => novaTarefa({}) }, '＋ Tarefa'))
+        noQuadro ? h('button', { class: 'small', title: 'Criar uma lista nova: um agente com instruções próprias', onclick: () => agenteDialog(proj, null) }, '＋ Agente') : null,
+        h('button', { class: 'primary small', onclick: () => (noQuadro ? novaTarefa({ quadro: true, coluna: 'entrada' }) : novaTarefa({})) }, noQuadro ? '＋ Cartão' : '＋ Tarefa'))
     );
     const barra = h('div', { class: 'fila-bar' },
       h('div', { class: 'tabs' },
-        tabBtn('tarefas', 'Tarefas', ativas.length),
+        tabBtn('tarefas', vista === 'quadro' ? 'Quadro' : 'Tarefas', ativas.length),
         tabBtn('interface', 'Testes de interface', uiEsperando.length),
         tabBtn('encerradas', 'Encerradas', encerradas.length)),
       h('span', { class: 'spacer' }),
-      h('label', { class: 'check fila-todos', title: 'Mostrar as tarefas de todos os projetos' },
+      aba === 'tarefas' ? h('div', { class: 'tabs fila-vistas', title: 'Ver como quadro (uma lista por agente) ou como lista simples' },
+        h('button', { class: vista === 'quadro' ? 'active' : '', onclick: () => trocarVista('quadro') }, '▦ Quadro'),
+        h('button', { class: vista === 'lista' ? 'active' : '', onclick: () => trocarVista('lista') }, '☰ Lista')) : null,
+      noQuadro ? null : h('label', { class: 'check fila-todos', title: 'Mostrar as tarefas de todos os projetos' },
         h('input', { type: 'checkbox', checked: todos, onchange: (e) => { todos = e.target.checked; render(); } }), 'todos'),
       h('button', { class: 'small', title: 'Testes que cada tarefa precisa passar antes de concluir', onclick: () => testesDialog(proj) }, '🧪 Testes'),
       h('button', { class: 'small', title: dados?.pausada ? 'Voltar a começar tarefas da fila' : 'Não começar tarefas novas (as que estão rodando continuam)',
@@ -124,6 +149,7 @@ window.Fila = (() => {
     if (erroInicio) corpo = h('div', { class: 'fila-aviso err' }, 'A fila não abriu: ', erroInicio);
     else if (!dados) corpo = h('div', { class: 'empty-list' }, 'Carregando a fila…');
     else if (aba === 'interface') corpo = listaInterface(execUi);
+    else if (noQuadro) corpo = quadro(proj);
     else {
       const lista = aba === 'encerradas' ? encerradas : ativas;
       corpo = lista.length ? h('ul', { class: 'fila-list' }, lista.map(cardTarefa))
@@ -146,7 +172,6 @@ window.Fila = (() => {
   // ------------------------------------------------------------------ card da tarefa
   function cardTarefa(t) {
     const deps = (t.dependeDe || []).map(id => porId(id)).filter(Boolean);
-    const rodada = execsDaRodada(t);
     const serios = (t.conflitos || []).filter(c => c.simulacao !== 'sem_conflito');
     const sobreposicoes = (t.conflitos || []).filter(c => c.simulacao === 'sem_conflito');
     const btn = (label, onclick, extra = {}) => h('button', { class: 'small' + (extra.primary ? ' primary' : '') + (extra.danger ? ' danger' : ''), title: extra.title || null, onclick }, label);
@@ -188,22 +213,304 @@ window.Fila = (() => {
         deps.length ? ` · depende de ${deps.map(d => '#' + d.numero + (d.estado === 'concluida' ? ' ✓' : '')).join(', ')}` : '',
         t.efeitosExternos ? ' · ⚠ efeitos externos' : ''),
       t.motivo ? h('div', { class: 'fila-motivo' }, t.motivo) : null,
-      t.aguardaConfirmacao && e === 'na_fila' ? h('div', { class: 'fila-decisao' },
+      blocosAtencao(t, btn),
+      serios.length ? h('div', { class: 'fila-conflito' }, `⚠ ${serios.length} conflito(s) de arquivo: `, serios.slice(0, 4).map(c => `${c.arquivo} (${c.com})`).join('; '),
+        serios.every(c => c.aceito) ? ' — você decidiu seguir' : '') : null,
+      !serios.length && sobreposicoes.length ? h('div', { class: 'fila-motivo' }, `ℹ ${sobreposicoes.length} arquivo(s) também mudaram em outro lugar, sem conflito na simulação.`) : null,
+      chipsTestes(t),
+      h('div', { class: 'card-foot' }, h('span', { class: 'card-meta' }, fmtDate(t.criadaEm)), h('div', { class: 'card-actions' }, acoes)),
+    );
+  }
+
+  // o que espera você no cartão: confirmação de efeitos externos e decisões pendentes
+  function blocosAtencao(t, btn) {
+    return [
+      t.aguardaConfirmacao && t.estado === 'na_fila' ? h('div', { class: 'fila-decisao' },
         h('div', null, '⚠ Esta tarefa tem efeitos externos e só começa com a sua confirmação, a cada execução.'),
         h('div', { class: 'fila-opcoes' }, btn('Confirmar e iniciar agora', () => confirmarExterna(t), { primary: true }))) : null,
       pendentes(t).map(d => h('div', { class: 'fila-decisao' },
         h('div', null, '⚖ ', d.texto),
-        h('div', { class: 'fila-opcoes' }, d.opcoes.map(o => btn(o.rotulo, () => cmd('resolverDecisao', t.id, d.id, o.id)))))),
-      serios.length ? h('div', { class: 'fila-conflito' }, `⚠ ${serios.length} conflito(s) de arquivo: `, serios.slice(0, 4).map(c => `${c.arquivo} (${c.com})`).join('; '),
-        serios.every(c => c.aceito) ? ' — você decidiu seguir' : '') : null,
-      !serios.length && sobreposicoes.length ? h('div', { class: 'fila-motivo' }, `ℹ ${sobreposicoes.length} arquivo(s) também mudaram em outro lugar, sem conflito na simulação.`) : null,
-      rodada.length ? h('div', { class: 'fila-testes' }, rodada.map(x => h('span', {
-        class: 'fila-teste t-' + x.estado, title: `${x.nome}: ${RE(x.estado)}${x.motivo ? ' — ' + x.motivo : ''}${x.obrigatorio ? '' : ' (opcional)'}`,
-        onclick: () => verLog(x),
-      }, (x.tipo === 'interface' ? '🖱 ' : '') + x.nome))) : null,
-      h('div', { class: 'card-foot' }, h('span', { class: 'card-meta' }, fmtDate(t.criadaEm)), h('div', { class: 'card-actions' }, acoes)),
-    );
+        h('div', { class: 'fila-opcoes' }, d.opcoes.map(o => btn(o.rotulo, () => cmd('resolverDecisao', t.id, d.id, o.id).catch(() => {})))))),
+    ];
   }
+  function chipsTestes(t) {
+    const rodada = execsDaRodada(t);
+    return rodada.length ? h('div', { class: 'fila-testes' }, rodada.map(x => h('span', {
+      class: 'fila-teste t-' + x.estado, title: `${x.nome}: ${RE(x.estado)}${x.motivo ? ' — ' + x.motivo : ''}${x.obrigatorio ? '' : ' (opcional)'}`,
+      onclick: () => verLog(x),
+    }, (x.tipo === 'interface' ? '🖱 ' : '') + x.nome))) : null;
+  }
+
+  // ------------------------------------------------------------------ quadro de agentes
+  // Cada lista é um agente do projeto (o que faz, como se comporta, com que ferramenta). Os cartões são
+  // tarefas da fila: chamar o agente abre a sessão dele na worktree do cartão. "Entrada" e "Concluído"
+  // são fixas; concluir continua sendo só pela revisão (testes + a sua aprovação).
+  const CORES_AG = { laranja: '#e0895a', azul: '#6f92d8', verde: '#57b884', roxo: '#a48be0', amarelo: '#e3b350', vermelho: '#e06363', cinza: '#8a919b' };
+  const MODELOS_AGENTE = [
+    { nome: 'Programador', icone: '🛠', cor: 'laranja', podeEditar: true,
+      instrucoes: 'Você implementa o que o cartão pede. Antes de mudar, leia o código relacionado e entenda como o projeto faz coisas parecidas. Faça mudanças pequenas e focadas, no estilo do projeto, e rode os testes que existirem. No fim, resuma o que mudou, por quê e como testar.' },
+    { nome: 'Testador', icone: '🧪', cor: 'verde', podeEditar: false,
+      instrucoes: 'Você é o QA. Não corrija nada: verifique se o que o cartão pede foi cumprido. Rode os testes e reproduza o comportamento de verdade. Para cada problema, escreva: passos para reproduzir, resultado esperado, resultado obtido e a saída do comando como evidência. Nunca diga que passou sem mostrar a evidência. Termine com APROVADO ou REPROVADO e a lista de problemas.' },
+    { nome: 'Revisor', icone: '🔍', cor: 'azul', podeEditar: false,
+      instrucoes: 'Você revisa o código alterado nesta pasta (git status e git diff). Procure bugs, riscos de segurança, casos não tratados, código duplicado e o que foge do padrão do projeto. Não altere arquivos: liste os pontos por gravidade, citando arquivo e linha, e diga se aprovaria a mudança.' },
+    { nome: 'Documentador', icone: '📝', cor: 'roxo', podeEditar: true,
+      instrucoes: 'Atualize a documentação (README, comentários, ajuda) para refletir o que mudou nesta pasta. Não altere a lógica do código. No fim, liste o que foi atualizado.' },
+  ];
+  const agentesDe = (pid) => (dados?.agentesPorProjeto || {})[pid] || [];
+  const OCUPADA = ['preparando', 'agente', 'esperando_voce', 'testando'];
+  const REABRE = ['parada', 'interrompida', 'erro', 'agente_terminou', 'testes_falharam', 'aguardando_revisao'];
+  function colunaDe(t) {
+    if (t.estado === 'concluida') return 'concluido';
+    if (t.coluna && agentesDe(t.projectId).some(a => a.id === t.coluna)) return t.coluna;
+    return 'entrada';
+  }
+  const nomeFerramenta = (a) => (a.ferramenta === 'codex' ? 'Codex' : 'Claude');
+  const descAgente = (a) => [nomeFerramenta(a), Models.choiceText({ model: a.modelo, effort: a.esforco }), a.podeEditar ? '' : '🔒 só leitura', a.autoIniciar ? '▶ automático' : ''].filter(Boolean).join(' · ');
+
+  function quadro(proj) {
+    const ags = agentesDe(proj.id);
+    const cartoes = tarefas().filter(t => t.projectId === proj.id && t.estado !== 'cancelada');
+    const por = new Map([['entrada', []], ...ags.map(a => [a.id, []]), ['concluido', []]]);
+    for (const t of cartoes) por.get(colunaDe(t))?.push(t);
+    const ordem = (a, b) => (precisaDeVoce(b) ? 1 : 0) - (precisaDeVoce(a) ? 1 : 0) || a.numero - b.numero;
+    const concluidos = por.get('concluido').sort((a, b) => b.numero - a.numero);
+
+    const coluna = (c, lista, ag) => {
+      const el = h('section', { class: 'kb-col' + (ag ? '' : ' fixa') },
+        h('header', { class: 'kb-col-head' },
+          h('div', { class: 'kb-col-title' },
+            h('span', { class: 'kb-ico' }, c.icone), h('b', { title: c.nome }, c.nome), h('span', { class: 'count' }, lista.length),
+            h('span', { class: 'spacer' }),
+            ag ? h('button', { class: 'small ghost kb-menu', title: 'Opções deste agente', onclick: (e) => menuAgente(e, proj, ag) }, '⋯') : null),
+          h('div', { class: 'kb-col-sub', title: ag ? (ag.instrucoes || 'Sem instruções: o agente recebe só o texto do cartão.') : '' }, ag ? descAgente(ag) : c.sub)),
+        h('ul', { class: 'kb-cards' }, lista.length ? lista.map(t => cardQuadro(t, ag, proj))
+          : h('li', { class: 'kb-vazio' }, c.id === 'concluido' ? 'Cartões aprovados na revisão aparecem aqui.' : ag ? 'Arraste um cartão para cá para este agente trabalhar nele.' : 'Crie um cartão com o que precisa ser feito.')),
+        c.id !== 'concluido' ? h('button', { class: 'kb-novo', onclick: () => novaTarefa({ quadro: true, coluna: c.id }) }, '＋ Cartão') : null);
+      if (ag) el.style.setProperty('--ag', CORES_AG[ag.cor] || CORES_AG.cinza); // variável CSS: Object.assign não serve
+      el.addEventListener('dragover', (e) => { if (!arrastando) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; el.classList.add('drop'); });
+      el.addEventListener('dragleave', (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove('drop'); });
+      el.addEventListener('drop', (e) => { e.preventDefault(); el.classList.remove('drop'); const id = arrastando; arrastando = null; if (id) soltar(id, c.id); });
+      return el;
+    };
+
+    const intro = !ags.length ? h('div', { class: 'kb-intro' },
+      h('b', null, 'Este projeto ainda não tem agentes.'),
+      h('div', { class: 'muted' }, 'Cada lista do quadro é um agente: você diz o que ele faz e como se comporta. Os cartões passam de um agente para o outro, sempre na mesma worktree Git do cartão, sem mexer na pasta do projeto.'),
+      h('div', { class: 'fila-opcoes' },
+        h('button', { class: 'small primary', onclick: () => salvarAgentes(proj, MODELOS_AGENTE.slice(0, 3)) }, '✨ Começar com Programador, Testador e Revisor'),
+        h('button', { class: 'small', onclick: () => agenteDialog(proj, null) }, '＋ Criar agente'),
+        outrosComAgentes(proj).length ? h('button', { class: 'small', onclick: (e) => copiarDeMenu(e, proj) }, '⧉ Copiar de outro projeto') : null)) : null;
+
+    return h('div', { class: 'kb-wrap' }, intro,
+      h('div', { class: 'kb' },
+        coluna({ id: 'entrada', nome: 'Entrada', icone: '📥', sub: 'O que fazer. Arraste para um agente.' }, por.get('entrada').sort(ordem)),
+        ags.map(a => coluna({ id: a.id, nome: a.nome, icone: a.icone }, por.get(a.id).sort(ordem), a)),
+        coluna({ id: 'concluido', nome: 'Concluído', icone: '✓', sub: 'Aprovados por você na revisão' }, concluidos.slice(0, 30)),
+        h('div', { class: 'kb-add' }, h('button', { onclick: () => agenteDialog(proj, null), title: 'Nova lista: um agente com instruções próprias' }, '＋ Agente'))));
+  }
+
+  // onde o cartão trabalha: worktree própria (fora da pasta do projeto) ou ainda nenhuma
+  function localChip(t) {
+    if (t.worktree?.removidaEm) return h('span', { class: 'kb-wt off', title: `A worktree foi removida; a branch ${t.worktree.branch} continua existindo.` }, '⎇ removida');
+    if (t.worktree) return h('span', { class: 'kb-wt', title: `Worktree Git própria deste cartão (não é a pasta principal do projeto)\nbranch ${t.worktree.branch}\n${t.worktree.pasta}\nClique para abrir a pasta.`,
+      onclick: (e) => { e.stopPropagation(); api.openFolder(t.worktree.pasta); } }, '⎇ ' + t.worktree.branch.replace(/^2m\//, ''));
+    return h('span', { class: 'kb-sem-wt', title: 'A worktree (pasta e branch próprias) é criada quando o primeiro agente for chamado.' }, 'sem worktree ainda');
+  }
+
+  function cardQuadro(t, ag) {
+    const e = t.estado;
+    const btn = (label, onclick, extra = {}) => h('button', { class: 'small' + (extra.primary ? ' primary' : ''), title: extra.title || null, onclick: (ev) => { ev.stopPropagation(); onclick(ev); } }, label);
+    const ocupada = OCUPADA.includes(e);
+    const naFila = ['na_fila', 'bloqueada'].includes(e);
+    const ultimo = (t.trabalhos || []).slice(-1)[0];
+    const jaChamado = ag && ultimo?.agenteId === ag.id && e !== 'rascunho';
+    const status = e === 'rascunho' ? (ag ? 'Pronto para chamar' : 'A fazer') : RT(e);
+    const cor = e === 'rascunho' ? 'neutro' : (COR[e] || 'neutro');
+    const quemTrabalha = (ocupada || naFila) && t.agenteColuna ? agentesDe(t.projectId).find(a => a.id === t.agenteColuna) : null;
+
+    const acoes = [];
+    if (ag && !ocupada && !naFila && !FINAIS.includes(e) && e !== 'conflito') {
+      acoes.push(btn(jaChamado ? '▶ Chamar de novo' : `▶ Chamar ${ag.nome}`, () => chamar(t, ag), { primary: !jaChamado, title: `Abrir ${ag.nome} (${descAgente(ag)}) na worktree deste cartão` }));
+    }
+    if (naFila) acoes.push(btn('↩ Tirar da fila', () => cmd('rascunho', t.id).catch(() => {})));
+    if (t.sessao && ['agente', 'esperando_voce', 'agente_terminou', 'testes_falharam', 'aguardando_revisao'].includes(e)) acoes.push(btn('⌨', () => irParaSessao(t), { title: 'Ir para a sessão do agente' }));
+    if (ocupada) acoes.push(btn('⏸', () => parar(t), { title: 'Parar' }));
+    if (['agente_terminou', 'testes_falharam', 'aguardando_revisao'].includes(e)) acoes.push(btn('🔍 Revisar', () => revisar(t), { primary: e === 'aguardando_revisao' || !ag }));
+    if (e === 'concluida' && t.worktree && !t.worktree.removidaEm) acoes.push(btn('🔍 Ver', () => revisar(t)));
+    acoes.push(btn('⋯', (ev) => menuCartao(ev, t), { title: 'Mais opções' }));
+
+    const arrastavel = !ocupada && !naFila && !FINAIS.includes(e);
+    const li = h('li', {
+      class: `card kb-card c-${cor}` + (precisaDeVoce(t) ? ' voce' : '') + (t.worktree && !t.worktree.removidaEm ? ' em-wt' : ''),
+      draggable: arrastavel,
+      title: arrastavel ? 'Arraste para a lista de outro agente' : ocupada ? 'Um agente ou teste está trabalhando: pare antes de mover' : '',
+      ondragstart: (ev) => { arrastando = t.id; ev.dataTransfer.effectAllowed = 'move'; ev.dataTransfer.setData('text/plain', '#' + t.numero); li.classList.add('arrastando'); },
+      ondragend: () => { arrastando = null; li.classList.remove('arrastando'); document.querySelectorAll('.kb-col.drop').forEach(x => x.classList.remove('drop')); },
+      ondblclick: () => historico(t),
+    },
+      h('div', { class: 'card-top' }, h('span', { class: 'fila-num' }, '#' + t.numero), h('span', { class: 'card-title', title: t.titulo }, t.titulo)),
+      h('div', { class: 'kb-linha' }, h('span', { class: `fila-pill c-${cor}` }, quemTrabalha && quemTrabalha.id !== ag?.id ? `${status} · ${quemTrabalha.nome}` : status), localChip(t),
+        t.efeitosExternos ? h('span', { class: 'kb-ext', title: 'Tem efeitos externos: pede confirmação a cada execução' }, '⚠') : null),
+      (t.trabalhos || []).length ? h('div', { class: 'kb-trilha', title: 'Agentes que já trabalharam neste cartão, em ordem' },
+        (t.trabalhos || []).filter((x, i, l) => !i || l[i - 1].nome !== x.nome).slice(-5).map(x => x.nome).join(' → ')) : null,
+      t.motivo && !['rascunho', 'na_fila'].includes(e) ? h('div', { class: 'fila-motivo' }, t.motivo) : null,
+      blocosAtencao(t, btn),
+      chipsTestes(t),
+      h('div', { class: 'card-actions kb-acoes' }, acoes));
+    return li;
+  }
+
+  async function soltar(id, coluna) {
+    const t = porId(id);
+    if (!t || colunaDe(t) === coluna) return;
+    if (coluna === 'concluido') { revisar(t); return; }
+    try { await api.fila.cmd('mover', id, coluna); } catch (e) { toast(limpo(e), true, 8000); return; }
+    await atualizarJa();
+    const ag = agentesDe(t.projectId).find(a => a.id === coluna);
+    if (ag?.autoIniciar) chamar(porId(id) || t, ag);
+  }
+
+  async function chamar(t, ag) {
+    const repetir = ['parada', 'interrompida', 'erro'].includes(t.estado);
+    const reabre = t.worktree && !t.worktree.removidaEm && REABRE.includes(t.estado);
+    let confirmado = false;
+    if (repetir || (reabre && t.efeitosExternos)) {
+      const ok = await api.confirm({
+        message: `Chamar ${ag.nome} no cartão #${t.numero}?`,
+        detail: (repetir ? `O cartão está “${RT(t.estado)}”${t.motivo ? ` (${t.motivo})` : ''}. ` : '')
+          + (t.efeitosExternos ? 'Ele tem efeitos externos (deploy, SSH, e-mail, APIs…): o que o agente fizer fora desta máquina não tem volta. ' : '')
+          + (reabre ? 'Abre uma sessão nova do agente na worktree do cartão; o que já foi feito lá continua.' : 'O cartão volta para a fila e o agente começa quando houver vaga.'),
+        ok: 'Chamar',
+      });
+      if (!ok) return;
+      confirmado = true;
+    }
+    try { await api.fila.cmd('chamarAgente', t.id, { confirmado }); }
+    catch (e) { toast(limpo(e), true, 9000); return; }
+    toast(reabre ? `${ag.icone} ${ag.nome} abriu numa aba, na worktree do cartão #${t.numero}` : `${ag.icone} ${ag.nome} começa assim que a worktree do cartão #${t.numero} estiver pronta`);
+    atualizarJa();
+  }
+
+  function menuCartao(ev, t) {
+    const alvo = ev.currentTarget;
+    const falso = { stopPropagation() {}, currentTarget: alvo };
+    const e = t.estado;
+    const temWt = t.worktree && !t.worktree.removidaEm;
+    const livre = !OCUPADA.includes(e) && !['na_fila', 'bloqueada'].includes(e) && !FINAIS.includes(e);
+    const atual = colunaDe(t);
+    const destinos = livre ? [{ id: 'entrada', nome: '📥 Entrada' }, ...agentesDe(t.projectId).map(a => ({ id: a.id, nome: `${a.icone} ${a.nome}` }))].filter(d => d.id !== atual) : [];
+    showMenu(falso, [
+      ['rascunho', 'na_fila', 'bloqueada', 'conflito'].includes(e) && !t.worktree ? { label: '✎  Editar o cartão', action: () => novaTarefa({ tarefa: t, quadro: true }) } : null,
+      ...destinos.map(d => ({ label: `→  Mover para ${d.nome}`, action: () => soltar(t.id, d.id) })),
+      destinos.length ? '-' : null,
+      temWt && ['agente_terminou', 'testes_falharam', 'aguardando_revisao'].includes(e) ? { label: '🧪  Rodar os testes do projeto', action: () => cmd('rodarTestes', t.id).catch(() => {}) } : null,
+      temWt ? { label: '🔍  Revisar (arquivos, testes, concluir)', action: () => revisar(t) } : null,
+      t.sessao ? { label: '⌨  Ir para a sessão do agente', action: () => irParaSessao(t) } : null,
+      temWt ? { label: '📂  Abrir a pasta da worktree', action: () => api.openFolder(t.worktree.pasta) } : null,
+      ['parada', 'interrompida', 'erro'].includes(e) ? { label: '↻  Repetir…', action: () => repetirMenu(falso, t) } : null,
+      { label: '📜  Histórico', action: () => historico(t) },
+      FINAIS.includes(e) && temWt ? { label: '🗑  Remover a worktree (a branch fica)', action: () => removerWorktree(t) } : null,
+      !FINAIS.includes(e) ? { label: '✕  Cancelar o cartão', danger: true, action: () => cancelar(t) } : null,
+    ].filter(Boolean));
+  }
+
+  // ---------------- agentes (listas)
+  async function salvarAgentes(proj, lista) {
+    try { await api.fila.cmd('definirAgentes', proj.id, lista); }
+    catch (e) { toast(limpo(e), true, 8000); return false; }
+    await atualizarJa();
+    return true;
+  }
+  const outrosComAgentes = (proj) => state.projects.filter(p => p.id !== proj.id && agentesDe(p.id).length);
+  function copiarDeMenu(ev, proj) {
+    showMenu(ev, outrosComAgentes(proj).map(p => ({
+      label: `⧉  ${p.name} (${agentesDe(p.id).map(a => a.nome).join(', ')})`,
+      action: () => salvarAgentes(proj, [...agentesDe(proj.id), ...agentesDe(p.id).map(({ id, ...a }) => a)]
+        .filter((a, i, l) => l.findIndex(x => x.nome.toLowerCase() === a.nome.toLowerCase()) === i)),
+    })));
+  }
+
+  function menuAgente(ev, proj, ag) {
+    const lista = agentesDe(proj.id);
+    const i = lista.findIndex(a => a.id === ag.id);
+    const trocar = (j) => { const l = [...lista]; [l[i], l[j]] = [l[j], l[i]]; salvarAgentes(proj, l); };
+    showMenu(ev, [
+      { label: '✎  Editar o agente (o que faz, como se comporta)', action: () => agenteDialog(proj, ag) },
+      i > 0 ? { label: '◀  Mover a lista para a esquerda', action: () => trocar(i - 1) } : null,
+      i < lista.length - 1 ? { label: '▶  Mover a lista para a direita', action: () => trocar(i + 1) } : null,
+      { label: '⧉  Duplicar', action: () => { const { id, ...resto } = ag; let n = 2; while (lista.some(a => a.nome.toLowerCase() === `${ag.nome} ${n}`.toLowerCase())) n++; salvarAgentes(proj, [...lista.slice(0, i + 1), { ...resto, nome: `${ag.nome} ${n}` }, ...lista.slice(i + 1)]); } },
+      '-',
+      { label: '🗑  Remover o agente', danger: true, action: async () => {
+        const n = tarefas().filter(t => t.projectId === proj.id && colunaDe(t) === ag.id).length;
+        if (!await api.confirm({ message: `Remover o agente “${ag.nome}”?`, detail: n ? `${n} cartão(ões) desta lista voltam para a Entrada. Nada é apagado: worktrees, branches e histórico ficam.` : 'A lista sai do quadro deste projeto.', ok: 'Remover' })) return;
+        salvarAgentes(proj, lista.filter(a => a.id !== ag.id));
+      } },
+    ].filter(Boolean));
+  }
+
+  function agenteDialog(proj, ag) {
+    const d = ag || { nome: '', icone: '🤖', cor: Object.keys(CORES_AG)[agentesDe(proj.id).length % 7], ferramenta: proj.defaultAgent === 'codex' ? 'codex' : 'claude', modelo: '', esforco: '', instrucoes: '', podeEditar: true, autoIniciar: false };
+    const nome = h('input', { type: 'text', value: d.nome, placeholder: 'Ex.: Programador, Testador, Revisor…', maxlength: 40 });
+    const icone = h('input', { type: 'text', value: d.icone, class: 'kb-icone-in', maxlength: 4, title: 'Um emoji para reconhecer a lista' });
+    const cor = h('select', null, Object.keys(CORES_AG).map(c => h('option', { value: c, selected: d.cor === c }, c)));
+    const ferramenta = h('select', null,
+      h('option', { value: 'claude', selected: d.ferramenta !== 'codex' }, 'Claude Code'),
+      h('option', { value: 'codex', selected: d.ferramenta === 'codex' }, 'Codex'));
+    const pick = modelPicker({ proj, agent: ferramenta.value, initial: { model: d.modelo, effort: d.esforco } });
+    ferramenta.addEventListener('change', () => pick.setAgent(ferramenta.value));
+    const instrucoes = h('textarea', { class: 'mono', rows: 10, value: d.instrucoes, placeholder: 'O que este agente faz e como deve se comportar. Ex.: “Você é o QA: não corrija nada, rode os testes, descreva cada falha com passos, esperado e obtido…”' });
+    const podeEditar = h('input', { type: 'checkbox', checked: d.podeEditar !== false });
+    const auto = h('input', { type: 'checkbox', checked: !!d.autoIniciar });
+    const amostra = h('span', { class: 'kb-amostra' });
+    const pintar = () => { amostra.style.setProperty('--ag', CORES_AG[cor.value]); amostra.textContent = `${icone.value || '🤖'} ${nome.value || 'Agente'}`; };
+    [nome, icone].forEach(x => x.addEventListener('input', pintar)); cor.addEventListener('change', pintar); pintar();
+    const usarModelo = (mdl) => {
+      nome.value = mdl.nome; icone.value = mdl.icone; cor.value = mdl.cor; instrucoes.value = mdl.instrucoes; podeEditar.checked = mdl.podeEditar; pintar();
+    };
+
+    const salvar = async () => {
+      if (!nome.value.trim()) { toast('Dê um nome ao agente', true); nome.focus(); return; }
+      if (pick.error()) { toast(pick.error(), true); return; }
+      const novo = { id: ag?.id, nome: nome.value.trim(), icone: icone.value.trim(), cor: cor.value, ferramenta: ferramenta.value,
+        modelo: pick.value.model, esforco: pick.value.effort, instrucoes: instrucoes.value, podeEditar: podeEditar.checked, autoIniciar: auto.checked };
+      const lista = agentesDe(proj.id);
+      if (await salvarAgentes(proj, ag ? lista.map(a => (a.id === ag.id ? novo : a)) : [...lista, novo])) {
+        m.close(); aberta = true; aba = 'tarefas'; trocarVista('quadro');
+        toast(ag ? 'Agente salvo' : `Lista “${novo.nome}” criada`);
+      }
+    };
+    const m = openModal({
+      title: ag ? `Agente · ${ag.nome}` : `Novo agente em ${proj.name}`,
+      body: [
+        h('div', { class: 'hint', style: { marginTop: 0 } }, 'Cada agente é uma lista do quadro deste projeto. Quando você chama o agente num cartão, ele abre numa aba, na worktree do cartão, com estas instruções e o texto do cartão. ',
+          'Ele nunca faz commit, merge, push nem instala dependências.'),
+        !ag ? h('div', { class: 'kb-modelos' }, h('span', { class: 'muted' }, 'Começar de um modelo: '), MODELOS_AGENTE.map(mdl => h('button', { class: 'small', onclick: () => usarModelo(mdl) }, `${mdl.icone} ${mdl.nome}`))) : null,
+        h('div', { class: 'row3 even', style: { marginTop: '4px' } },
+          h('div', null, h('label', null, 'Nome'), nome),
+          h('div', null, h('label', null, 'Ícone e cor'), h('div', { class: 'kb-icone-cor' }, icone, cor)),
+          h('div', null, h('label', null, 'Como fica'), amostra)),
+        h('div', { class: 'row3 even' },
+          h('div', null, h('label', null, 'Ferramenta'), ferramenta),
+          h('div', null, h('label', null, 'Modelo'), pick.modelEl),
+          h('div', null, h('label', null, 'Esforço'), pick.effortEl)),
+        h('label', null, 'Instruções: o que ele faz e como se comporta'), instrucoes,
+        h('label', { class: 'check', style: { marginTop: '10px' } }, podeEditar, 'Pode alterar arquivos (desmarcado: só lê, roda comandos e relata; no Claude as ferramentas de edição ficam bloqueadas, no Codex o sandbox fica só leitura)'),
+        h('label', { class: 'check' }, auto, 'Começar sozinho quando um cartão for arrastado para esta lista'),
+      ],
+      foot: [h('span', { class: 'spacer' }), h('button', { onclick: () => m.close() }, 'Cancelar'), h('button', { class: 'primary', onclick: salvar }, ag ? 'Salvar' : 'Criar agente')],
+    });
+    setTimeout(() => nome.focus(), 30);
+  }
+
+  // para as abas do terminal e a lista de projetos: a sessão é de um cartão com worktree?
+  function sessaoWorktree(s) {
+    if (!s?.taskId) return null;
+    const t = porId(s.taskId);
+    if (!t?.worktree || t.worktree.removidaEm) return null;
+    const ag = t.agenteColuna ? agentesDe(t.projectId).find(a => a.id === t.agenteColuna) : null;
+    return { numero: t.numero, titulo: t.titulo, branch: t.worktree.branch, pasta: t.worktree.pasta, agente: ag?.nome || '' };
+  }
+  const worktreesAtivas = (pid) => tarefas().filter(t => t.projectId === pid && !FINAIS.includes(t.estado) && t.worktree && !t.worktree.removidaEm).length;
 
   async function confirmarExterna(t) {
     if (!await api.confirm({ message: `Iniciar a tarefa #${t.numero} agora?`, detail: 'Ela foi marcada como tendo efeitos externos (deploy, SSH, e-mail, APIs…). O agente vai trabalhar na worktree, mas o que ele fizer fora desta máquina não tem volta.', ok: 'Iniciar' })) return;
@@ -306,11 +613,13 @@ window.Fila = (() => {
   }
 
   // ------------------------------------------------------------------ nova / editar tarefa
-  async function novaTarefa({ prompt = null, tarefa = null }) {
+  // quadro: o cartão nasce numa lista (Entrada ou um agente) e quem roda é o agente da lista
+  async function novaTarefa({ prompt = null, tarefa = null, quadro = vista === 'quadro' && !tarefa, coluna = 'entrada' }) {
     const proj = tarefa ? state.projects.find(p => p.id === tarefa.projectId) : prompt ? state.projects.find(p => p.id === prompt.projectId) : currentProject();
     if (!proj) { toast('Escolha um projeto', true); return; }
     if (!dados && !erroInicio) { try { dados = await api.fila.iniciar(); } catch (e) { erroInicio = limpo(e); } }
     if (erroInicio) { toast('A fila não abriu: ' + erroInicio, true); return; }
+    const agColuna = quadro ? agentesDe(proj.id).find(a => a.id === coluna) || null : null;
     const d = tarefa || {
       titulo: prompt?.title || '', prompt: prompt?.body || '', agente: prompt?.agent || proj.defaultAgent || 'claude',
       modelo: prompt?.model || '', esforco: prompt?.effort || '', base: 'HEAD', dependeDe: [], efeitosExternos: false,
@@ -338,35 +647,51 @@ window.Fila = (() => {
     base.addEventListener('change', verificar);
     verificar();
 
-    const salvar = async (enfileirar) => {
-      if (!texto.value.trim()) { toast('O texto da tarefa está vazio', true); texto.focus(); return; }
-      if (pick.error()) { toast(pick.error(), true); return; }
-      if (enfileirar && !podeCriar) { toast('Corrija o que impede criar a worktree antes de enfileirar (veja acima).', true); return; }
-      const campos = { titulo: titulo.value, prompt: texto.value, agente: agente.value, modelo: pick.value.model, esforco: pick.value.effort, base: base.value.trim() || 'HEAD', efeitosExternos: externos.checked };
+    const salvar = async (enfileirar, chamarAgora = false) => {
+      if (!texto.value.trim()) { toast(quadro ? 'Escreva o que precisa ser feito' : 'O texto da tarefa está vazio', true); texto.focus(); return; }
+      if (!quadro && pick.error()) { toast(pick.error(), true); return; }
+      if ((enfileirar || chamarAgora) && !podeCriar) { toast('Corrija o que impede criar a worktree antes (veja acima).', true); return; }
+      const campos = { titulo: titulo.value, prompt: texto.value, base: base.value.trim() || 'HEAD', efeitosExternos: externos.checked,
+        ...(quadro ? {} : { agente: agente.value, modelo: pick.value.model, esforco: pick.value.effort }) };
       const deps = depChecks.filter(x => x.el.checked).map(x => x.o.id);
+      let nova = null;
       try {
         if (tarefa) {
           await api.fila.cmd('editar', tarefa.id, campos);
           await api.fila.cmd('dependencias', tarefa.id, deps);
           if (enfileirar && tarefa.estado === 'rascunho') await api.fila.cmd('enfileirar', tarefa.id);
         } else {
-          await api.fila.cmd('criar', { ...campos, projectId: proj.id, promptId: prompt?.id || null, dependeDe: deps, enfileirar });
+          nova = await api.fila.cmd('criar', { agente: agente.value, ...campos, projectId: proj.id, promptId: prompt?.id || null, dependeDe: deps,
+            enfileirar: quadro ? false : enfileirar, ...(quadro ? { coluna } : {}) });
         }
       } catch (e) { toast(limpo(e), true, 9000); return; }
       m.close();
       aberta = true; aba = 'tarefas';
+      if (quadro) { vista = 'quadro'; localStorage.setItem('fila.vista', 'quadro'); }
       if (state.currentProjectId !== proj.id) selectProject(proj.id);
-      atualizar();
-      toast(enfileirar ? 'Tarefa na fila' : 'Tarefa salva como rascunho');
+      await atualizarJa();
+      if (chamarAgora && nova && agColuna) { chamar(porId(nova.id) || nova, agColuna); return; }
+      toast(quadro ? (tarefa ? 'Cartão salvo' : `Cartão #${nova?.numero ?? ''} criado em ${agColuna ? agColuna.nome : 'Entrada'}`) : enfileirar ? 'Tarefa na fila' : 'Tarefa salva como rascunho');
     };
 
+    const footQuadro = () => [
+      h('span', { class: 'spacer' }),
+      h('button', { onclick: () => m.close() }, 'Cancelar'),
+      tarefa ? h('button', { class: 'primary', onclick: () => salvar(false) }, 'Salvar') : [
+        h('button', { class: agColuna ? '' : 'primary', onclick: () => salvar(false) }, agColuna ? `Criar em ${agColuna.nome}` : 'Criar cartão'),
+        agColuna ? h('button', { class: 'primary', onclick: () => salvar(false, true) }, `Criar e chamar ${agColuna.icone} ${agColuna.nome}`) : null,
+      ],
+    ];
     const m = openModal({
-      title: tarefa ? `Editar tarefa #${tarefa.numero}` : 'Nova tarefa na fila',
+      title: quadro ? (tarefa ? `Editar cartão #${tarefa.numero}` : `Novo cartão · ${agColuna ? agColuna.icone + ' ' + agColuna.nome : '📥 Entrada'}`)
+        : tarefa ? `Editar tarefa #${tarefa.numero}` : 'Nova tarefa na fila',
       body: [
-        h('div', { class: 'hint', style: { marginTop: 0 } }, `Projeto: ${proj.name}. A tarefa roda numa worktree Git própria (pasta e branch 2m/… separadas); a pasta do projeto não é tocada.`),
+        h('div', { class: 'hint', style: { marginTop: 0 } }, quadro
+          ? `Projeto: ${proj.name}. Cada agente que você chamar neste cartão recebe este texto junto com as instruções dele. Tudo roda numa worktree Git própria do cartão (pasta e branch 2m/… separadas); a pasta do projeto não é tocada.`
+          : `Projeto: ${proj.name}. A tarefa roda numa worktree Git própria (pasta e branch 2m/… separadas); a pasta do projeto não é tocada.`),
         h('label', null, 'Título'), titulo,
-        h('label', null, 'Tarefa (o texto que o agente recebe)'), texto,
-        h('div', { class: 'row3 even', style: { marginTop: '4px' } },
+        h('label', null, quadro ? 'O que precisa ser feito (objetivo, detalhes, critérios de aceite)' : 'Tarefa (o texto que o agente recebe)'), texto,
+        quadro ? null : h('div', { class: 'row3 even', style: { marginTop: '4px' } },
           h('div', null, h('label', null, 'Rodar com'), agente),
           h('div', null, h('label', null, 'Modelo'), pick.modelEl),
           h('div', null, h('label', null, 'Esforço'), pick.effortEl)),
@@ -376,7 +701,7 @@ window.Fila = (() => {
           h('div', { class: 'fila-deps' }, depChecks.map(x => h('label', { class: 'check' }, x.el, `#${x.o.numero} ${x.o.titulo}`, h('span', { class: 'muted' }, ` · ${RT(x.o.estado)}`))))] : null,
         h('label', { class: 'check', style: { marginTop: '10px' } }, externos, 'Tem efeitos externos (deploy, SSH, e-mail, APIs…): pedir confirmação a cada execução'),
       ],
-      foot: [
+      foot: quadro ? footQuadro() : [
         h('span', { class: 'spacer' }),
         h('button', { onclick: () => m.close() }, 'Cancelar'),
         !tarefa || tarefa.estado === 'rascunho' ? h('button', { onclick: () => salvar(false) }, 'Salvar como rascunho') : null,
@@ -533,5 +858,5 @@ window.Fila = (() => {
     atualizarMotivos();
   }
 
-  return { init, render, novaTarefa, atualizar, abrir: () => alternar(true) };
+  return { init, render, novaTarefa, atualizar, abrir: () => alternar(true), sessaoWorktree, worktreesAtivas };
 })();
