@@ -133,6 +133,7 @@ window.Fila = (() => {
         noQuadro && agentesDe(proj.id).length > 1 ? h('button', { class: 'small' + (fluxoDe(proj.id).conexoes.length ? ' kb-fluxo-on' : ''),
           title: 'Fluxo automático: ligar os agentes (ex.: Programador → Testador → Revisor) para o cartão passar sozinho de um para o outro',
           onclick: () => fluxoDialog(proj) }, fluxoDe(proj.id).pausado ? '⛓ Fluxo ⏸' : '⛓ Fluxo') : null,
+        noQuadro ? h('button', { class: 'small', title: 'Configurações do quadro: nome da última lista e Restaurar modelo', onclick: () => configQuadroDialog(proj) }, '⚙ Quadro') : null,
         noQuadro ? h('button', { class: 'small', title: 'Trazer de uma vez os prompts ativos (não usados) deste projeto para a Entrada, com prévia e sem duplicar cartões. Nenhum agente começa sozinho.', onclick: () => enviarPromptsAtivos(proj) }, '📥 Prompts ativos') : null,
         h('button', { class: 'primary small', onclick: () => (noQuadro ? novaTarefa({ quadro: true, coluna: 'entrada' }) : novaTarefa({})) }, noQuadro ? '＋ Cartão' : '＋ Tarefa'))
     );
@@ -272,10 +273,83 @@ window.Fila = (() => {
     if (t.coluna && agentesDe(t.projectId).some(a => a.id === t.coluna)) return t.coluna;
     return 'entrada';
   }
+  const quadroInfo = (pid) => (dados?.quadrosPorProjeto || {})[pid] || null;
+  const nomeConcluido = (pid) => quadroInfo(pid)?.nomeConcluido || 'Concluído';
+
+  // primeira vez que o quadro do projeto abre: se estiver vazio, o processo principal cria o modelo
+  // (Programador → Testador → Integrador, limite 2, cartão de exemplo). Pede uma vez só por projeto.
+  const iniciandoQuadro = new Set();
+  function iniciarQuadroSeNovo(proj) {
+    if (!dados || dados.somenteLeitura || quadroInfo(proj.id)?.iniciadoEm || iniciandoQuadro.has(proj.id)) return;
+    iniciandoQuadro.add(proj.id);
+    api.fila.cmd('iniciarQuadro', proj.id)
+      .then(async (r) => { await atualizarJa(); if (r?.criado) toast('Quadro criado com um modelo: edite, renomeie ou exclua o que quiser.', false, 7000); })
+      .catch((e) => toast('O modelo do quadro não foi criado: ' + limpo(e), true, 8000)); // não tenta de novo a cada desenho
+  }
+
+  function avisoModelo(proj) {
+    if (!quadroInfo(proj.id)?.avisoModelo) return null;
+    return h('div', { class: 'kb-aviso-modelo' },
+      h('button', { class: 'x', title: 'Dispensar o aviso (o modelo continua)', onclick: () => cmd('fecharAvisoModelo', proj.id).then(atualizarJa).catch(() => {}) }, '×'),
+      h('b', null, '✨ Isto é só um modelo.'),
+      h('div', null, `Este quadro começou com três agentes (Programador → Testador → Integrador, ligados em fluxo), até 2 agentes trabalhando ao mesmo tempo e um cartão de exemplo na Entrada. `,
+        'Você pode editar, renomear ou excluir tudo (menu ⋯ de cada lista e de cada cartão) e montar o seu do zero. Para trazer o modelo de volta: ⚙ Quadro → Restaurar modelo.'),
+      h('div', { class: 'fila-opcoes' },
+        h('button', { class: 'small', onclick: () => cmd('fecharAvisoModelo', proj.id).then(atualizarJa).catch(() => {}) }, 'Entendi'),
+        h('button', { class: 'small', onclick: () => configQuadroDialog(proj) }, '⚙ Configurações do quadro')));
+  }
+
+  const descResumoModelo = (r) => [
+    r.agentes.length ? `agentes novos: ${r.agentes.join(', ')}` : null,
+    r.mantidos.length ? `mantidos como estão: ${r.mantidos.join(', ')}` : null,
+    r.conexoes.length ? `fluxo: ${r.conexoes.join('; ')}` : null,
+    r.limite ? `limite: ${r.limite.de} → ${r.limite.para} agentes ao mesmo tempo` : null,
+    r.exemplo ? `cartão de exemplo “${r.exemplo.titulo}” na Entrada` : null,
+    r.nomeConcluido ? `última lista passa a se chamar “${r.nomeConcluido}”` : null,
+  ].filter(Boolean);
+
+  // configurações do quadro: nome da última lista e “Restaurar modelo”
+  function configQuadroDialog(proj) {
+    const nome = h('input', { type: 'text', value: nomeConcluido(proj.id), maxlength: 40, placeholder: 'Concluído' });
+    const previa = h('div', { class: 'kb-previa-modelo muted' }, 'Calculando o que o modelo acrescentaria…');
+    const restaurar = h('button', { disabled: true }, '↺ Restaurar modelo');
+    api.fila.cmd('previaModelo', proj.id).then((p) => {
+      const linhas = descResumoModelo(p.resumo);
+      restaurar.disabled = !!p.nada;
+      previa.replaceChildren(p.nada ? 'Nada a restaurar: o quadro já tem tudo o que o modelo cria.'
+        : h('ul', null, linhas.map(l => h('li', null, l))));
+    }).catch((e) => { previa.textContent = limpo(e); });
+    restaurar.onclick = async () => {
+      if (!await api.confirm({ message: 'Restaurar o modelo do quadro?', detail: 'Só acrescenta o que falta (lista acima). Nenhum agente, cartão ou conexão que você já tem é trocado ou apagado.', ok: 'Restaurar' })) return;
+      let r;
+      try { r = await api.fila.cmd('restaurarModelo', proj.id); } catch (e) { toast(limpo(e), true, 8000); return; }
+      m.close(); await atualizarJa();
+      toast(r.nada ? 'Nada a restaurar: o quadro já tinha o modelo.' : 'Modelo restaurado: ' + descResumoModelo(r.resumo).join(' · '), false, 9000);
+    };
+    const salvar = async () => {
+      try { await api.fila.cmd('nomeConcluido', proj.id, nome.value); } catch (e) { toast(limpo(e), true, 8000); return; }
+      m.close(); await atualizarJa(); toast('Quadro salvo');
+    };
+    const m = openModal({
+      title: `Configurações do quadro · ${proj.name}`,
+      body: [
+        h('label', null, 'Nome da última lista (onde ficam os cartões aprovados na revisão)'), nome,
+        h('div', { class: 'kb-config-modelo' },
+          h('b', null, 'Modelo pré-definido'),
+          h('div', { class: 'hint', style: { marginTop: '2px' } }, 'Programador (escreve o código na worktree do cartão) → Testador (só leitura: roda os testes e revisa) → Integrador (único que mexe na main, um cartão por vez), ',
+            'com até 2 agentes ao mesmo tempo e um cartão de exemplo na Entrada. É só um ponto de partida: edite, renomeie ou exclua à vontade.'),
+          previa,
+          h('div', { class: 'fila-opcoes' }, restaurar)),
+      ],
+      foot: [h('span', { class: 'spacer' }), h('button', { onclick: () => m.close() }, 'Cancelar'), h('button', { class: 'primary', onclick: salvar }, 'Salvar')],
+    });
+  }
+
   const nomeFerramenta = (a) => (a.ferramenta === 'codex' ? 'Codex' : 'Claude');
   const descAgente = (a) => [nomeFerramenta(a), Models.choiceText({ model: a.modelo, effort: a.esforco }), a.podeEditar ? '' : '🔒 só leitura', a.autoIniciar ? '▶ automático' : ''].filter(Boolean).join(' · ');
 
   function quadro(proj) {
+    iniciarQuadroSeNovo(proj);
     const ags = agentesDe(proj.id);
     const cartoes = tarefas().filter(t => t.projectId === proj.id && t.estado !== 'cancelada');
     const por = new Map([['entrada', []], ...ags.map(a => [a.id, []]), ['concluido', []]]);
@@ -308,14 +382,15 @@ window.Fila = (() => {
       h('div', { class: 'fila-opcoes' },
         h('button', { class: 'small primary', onclick: () => comecarEmFluxo(proj), title: 'Cria os três agentes e liga um ao outro: cada cartão passa sozinho de um para o próximo quando a etapa termina com sucesso' }, '✨ Começar com Programador → Testador → Revisor em fluxo'),
         h('button', { class: 'small', onclick: () => salvarAgentes(proj, MODELOS_AGENTE.slice(0, 3)) }, 'Só criar os três, sem fluxo'),
+        h('button', { class: 'small', onclick: () => configQuadroDialog(proj), title: 'Programador → Testador → Integrador, limite de 2 agentes e um cartão de exemplo. Só acrescenta o que falta.' }, '↺ Restaurar modelo'),
         h('button', { class: 'small', onclick: () => agenteDialog(proj, null) }, '＋ Criar agente'),
         outrosComAgentes(proj).length ? h('button', { class: 'small', onclick: (e) => copiarDeMenu(e, proj) }, '⧉ Copiar de outro projeto') : null)) : null;
 
-    return h('div', { class: 'kb-wrap' }, intro,
+    return h('div', { class: 'kb-wrap' }, avisoModelo(proj), intro,
       h('div', { class: 'kb' },
         coluna({ id: 'entrada', nome: 'Entrada', icone: '📥', sub: 'O que fazer. Arraste para um agente.' }, por.get('entrada').sort(ordem)),
         ags.map((a, i) => [coluna({ id: a.id, nome: a.nome, icone: a.icone }, por.get(a.id).sort(ordem), a), setaFluxo(proj, a, ags[i + 1])]),
-        coluna({ id: 'concluido', nome: 'Concluído', icone: '✓', sub: 'Aprovados na revisão. Mesclado ou não: veja o selo ⇄' }, concluidos.slice(0, 30)),
+        coluna({ id: 'concluido', nome: nomeConcluido(proj.id), icone: '✓', sub: 'Aprovados na revisão. Mesclado ou não: veja o selo ⇄' }, concluidos.slice(0, 30)),
         h('div', { class: 'kb-add' }, h('button', { onclick: () => agenteDialog(proj, null), title: 'Nova lista: um agente com instruções próprias' }, '＋ Agente'))));
   }
 
@@ -362,7 +437,8 @@ window.Fila = (() => {
       ondragend: () => { arrastando = null; li.classList.remove('arrastando'); document.querySelectorAll('.kb-col.drop').forEach(x => x.classList.remove('drop')); },
       ondblclick: () => historico(t),
     },
-      h('div', { class: 'card-top' }, h('span', { class: 'fila-num' }, '#' + t.numero), h('span', { class: 'card-title', title: t.titulo }, t.titulo)),
+      h('div', { class: 'card-top' }, h('span', { class: 'fila-num' }, '#' + t.numero), h('span', { class: 'card-title', title: t.titulo }, t.titulo),
+        t.exemplo ? h('span', { class: 'kb-exemplo', title: 'Cartão de exemplo do modelo: edite, use como base ou exclua (⋯ → Cancelar)' }, 'exemplo') : null),
       h('div', { class: 'kb-linha' }, h('span', { class: `fila-pill c-${cor}` }, quemTrabalha && quemTrabalha.id !== ag?.id ? `${status} · ${quemTrabalha.nome}` : status), localChip(t), integracaoChip(t),
         t.efeitosExternos ? h('span', { class: 'kb-ext', title: 'Tem efeitos externos: pede confirmação a cada execução' }, '⚠') : null,
         noFluxo && prox && !t.fluxoParada ? h('span', { class: 'kb-prox', title: `Fluxo automático: quando ${et.nome} terminar com sucesso${con.testes && temTestes(t.projectId) ? ' e os testes passarem' : ''}, o cartão passa para ${prox.nome}` }, `⛓ → ${prox.icone} ${prox.nome}`) : null),
@@ -1095,7 +1171,7 @@ window.Fila = (() => {
     criarBtn.onclick = enviar;
     contar();
   }
-  const nomeColunaUi = (pid, coluna) => coluna === 'concluido' ? 'Concluído' : agentesDe(pid).find(a => a.id === coluna)?.nome || 'Entrada';
+  const nomeColunaUi = (pid, coluna) => coluna === 'concluido' ? nomeConcluido(pid) : agentesDe(pid).find(a => a.id === coluna)?.nome || 'Entrada';
 
   // ------------------------------------------------------------------ limite de agentes do projeto
   // Um limite por projeto, sem teto somando todos: 10 aqui e 10 em outro projeto rodam juntos.

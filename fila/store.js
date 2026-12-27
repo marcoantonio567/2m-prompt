@@ -22,6 +22,7 @@ function validar(estado) {
     testesPorProjeto: estado.testesPorProjeto || {},
     agentesPorProjeto: estado.agentesPorProjeto || {},
     fluxosPorProjeto: estado.fluxosPorProjeto || {},
+    quadrosPorProjeto: estado.quadrosPorProjeto || {},
   };
 }
 

@@ -241,6 +241,28 @@ O app se cadastra sozinho como projeto **2M Prompt**, fixado no topo com um visu
 Botão **⇶ Quadro** no cabeçalho do projeto (ou ⋯ → **Mandar para o quadro de agentes** num prompt). Serve para pôr vários agentes
 trabalhando ao mesmo tempo sem um mexer no que o outro está fazendo.
 
+### ✨ Modelo pré-definido (primeira vez que o quadro abre)
+Na **primeira vez** em que você abre o quadro de um projeto que **ainda não tem agentes nem cartões**, ele já nasce com um modelo:
+- **Três agentes**, ligados em fluxo:
+  - **🛠 Programador**: escreve o código, sempre na worktree e na branch próprias do cartão (nunca na main).
+  - **🧪 Testador**: **só leitura**; roda os testes e revisa o que mudou contra o cartão, com evidência.
+  - **🔀 Integrador**: o **único que mexe na main**; integra **um cartão pronto por vez**, resolve conflitos **mantendo as mudanças de todos**
+    e roda os testes depois de cada merge. Como o 2M Prompt bloqueia `git merge` e `git commit` para os agentes, ele não tenta contornar:
+    deixa tudo verificado, escreve os comandos para você e responde *DUVIDA*.
+- **Fluxo padrão**: 📥 Entrada → Programador → Testador → Integrador → ✓ **Pronto** (a última lista, a dos cartões aprovados na revisão).
+- **Até 2 agentes ao mesmo tempo** neste projeto (👥). Se você já tinha escolhido um limite próprio para o projeto, ele é mantido.
+- **Um cartão de exemplo** na Entrada (selo *exemplo*), parado: título curto, arquivos que podem ser tocados, o que não pode ser tocado
+  e como saber que terminou. Nenhum agente começa sozinho.
+- **Um aviso** no topo do quadro: *é só um modelo*. Você pode editar, renomear ou excluir tudo e montar o seu do zero (× ou *Entendi* fecha o aviso).
+
+Regras: o modelo só é criado **uma vez** por projeto e **só com o quadro vazio**; projeto que já tinha agentes ou cartões fica como estava,
+e quem apagou tudo para começar do zero não recebe o modelo de volta sozinho. Nada do que você já tem é sobrescrito.
+
+**⚙ Quadro** (cabeçalho do quadro) abre as **configurações do quadro**: o nome da última lista (Pronto, Concluído…) e **↺ Restaurar modelo**.
+Restaurar mostra antes o que vai acontecer e **só acrescenta o que falta**: agente do modelo que já existe com o mesmo nome fica como está,
+conexão só é criada para quem ainda não passa o cartão para ninguém (e nunca formando ciclo), e o cartão de exemplo não é repetido.
+A única coisa que volta ao valor do modelo é o limite (2 agentes ao mesmo tempo).
+
 ### ▦ Quadro (uma lista por agente)
 - **Cada projeto tem os seus agentes**, e cada agente é uma lista do quadro. Em **＋ Agente** você escolhe nome, ícone e cor,
   Claude ou Codex, modelo e esforço e, principalmente, as **instruções**: o que ele faz e como se comporta.
@@ -442,7 +464,7 @@ Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 
 | `preload.js` | Ponte segura (`contextIsolation` + `sandbox`) entre a interface e o processo principal |
 | `pty-host.js` | Segura os terminais num processo separado (sobrevive ao reiniciar o app) |
 | `mcp-server.js` | Servidor MCP (`listar_projetos`, `listar_prompts`, `adicionar_prompts`) usado pelo Claude Code / Codex |
-| `fila/` | Fila de tarefas paralelas e quadro de agentes: `estados.js` (regras, sem efeitos, incluindo agentes, listas, mover/chamar e o fluxo automático entre agentes), `store.js` (gravação), `bloqueios.js`, `worktree.js` (Git) e `orquestrador.js` |
+| `fila/` | Fila de tarefas paralelas e quadro de agentes: `estados.js` (regras, sem efeitos, incluindo agentes, listas, mover/chamar, o fluxo automático entre agentes e o modelo pré-definido do quadro), `store.js` (gravação), `bloqueios.js`, `worktree.js` (Git) e `orquestrador.js` |
 | `renderer/fila.js` | Interface do quadro de agentes e da fila (listas, cartões, fluxo automático, testes de interface, revisão) |
 | `test/` | Testes dos avisos das sessões, da escolha de modelo/esforço e da fila, esta com repositórios Git temporários (`npm test`) |
 | `launcher.js` | Repassa o prompt intacto quando abre no Windows Terminal |

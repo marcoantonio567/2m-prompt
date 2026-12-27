@@ -145,7 +145,7 @@ const agoraIso = () => new Date().toISOString();
 const novoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 function novoEstado() {
-  return { versao: 1, proximoNumero: 1, pausada: false, config: { ...CONFIG_PADRAO, limitesPorProjeto: {} }, tarefas: [], execucoes: [], testesPorProjeto: {}, agentesPorProjeto: {}, fluxosPorProjeto: {} };
+  return { versao: 1, proximoNumero: 1, pausada: false, config: { ...CONFIG_PADRAO, limitesPorProjeto: {} }, tarefas: [], execucoes: [], testesPorProjeto: {}, agentesPorProjeto: {}, fluxosPorProjeto: {}, quadrosPorProjeto: {} };
 }
 
 const acharTarefa = (estado, id) => estado.tarefas.find(t => t.id === id) || null;
@@ -629,7 +629,7 @@ function colunaDe(estado, t) {
 }
 function nomeColuna(estado, projectId, coluna) {
   if (coluna === COLUNA_ENTRADA) return 'Entrada';
-  if (coluna === COLUNA_CONCLUIDO) return 'Concluído';
+  if (coluna === COLUNA_CONCLUIDO) return nomeConcluido(estado, projectId);
   return acharAgente(estado, projectId, coluna)?.nome || 'lista removida';
 }
 
@@ -963,6 +963,180 @@ function criarCartoesDePrompts(estado, projectId, prompts, { agora = agoraIso(),
   return { estado: novo, criadas, repetidos, ignorados, eventos };
 }
 
+// ------------------------------------------------------------ quadro: modelo pré-definido
+// Na primeira vez em que o quadro de um projeto é aberto, se ele ainda não tem agentes nem cartões,
+// nasce com um modelo: Programador → Testador → Integrador ligados em fluxo, até 2 agentes ao mesmo
+// tempo, um cartão de exemplo na Entrada e a última lista chamada “Pronto”. É só um ponto de partida:
+// tudo pode ser editado, renomeado ou excluído.
+// Garantias:
+// - só nasce sozinho uma vez por projeto (quadrosPorProjeto[pid] marca que o quadro já foi aberto),
+//   e só se o projeto estiver vazio; quem apagou tudo para montar do zero não recebe o modelo de volta;
+// - nunca sobrescreve: agente com o mesmo nome fica como está, conexão só é criada para quem ainda não
+//   passa o cartão para ninguém, o exemplo não é repetido e o limite próprio do projeto é mantido;
+// - "Restaurar modelo" (configurações do quadro) só ACRESCENTA o que falta e volta o limite para 2.
+const MODELO_QUADRO_VERSAO = 1;
+const MODELO_QUADRO = Object.freeze({
+  limite: 2,
+  nomeConcluido: 'Pronto',
+  agentes: Object.freeze([
+    Object.freeze({ nome: 'Programador', icone: '🛠', cor: 'laranja', podeEditar: true,
+      instrucoes: 'Você escreve o código que o cartão pede. Trabalha só na worktree e na branch próprias deste cartão: nunca na main nem na pasta principal do projeto. ' +
+        'Antes de mudar, leia o código relacionado e entenda como o projeto faz coisas parecidas. Toque só nos arquivos que o cartão permite e respeite o que ele diz que não pode ser tocado. ' +
+        'Faça mudanças pequenas e focadas, no estilo do projeto, e rode os testes que existirem. No fim, resuma o que mudou, por quê e como testar.' }),
+    Object.freeze({ nome: 'Testador', icone: '🧪', cor: 'verde', podeEditar: false,
+      instrucoes: 'Você só lê: não cria, não altera nem apaga arquivos. Rode os testes do projeto e revise o que mudou (git status e git diff) comparando com o cartão: ' +
+        'os arquivos que podiam ser tocados, o que não podia e o critério de “terminou”. Para cada problema, escreva os passos para reproduzir, o resultado esperado, o obtido e a saída do comando como evidência. ' +
+        'Só dê OK mostrando a evidência; se algo não passou, responda FALHOU com a lista de problemas.' }),
+    Object.freeze({ nome: 'Integrador', icone: '🔀', cor: 'azul', podeEditar: true,
+      instrucoes: 'Você é o único agente que mexe na main. Integre um cartão pronto por vez, nunca vários juntos, e só depois de o Testador aprovar. ' +
+        'Se houver conflito, resolva mantendo as mudanças de todos: nunca descarte o trabalho de outro cartão para o seu passar. Depois de cada merge, rode os testes do projeto; se falharem, pare e relate. ' +
+        'Se as regras desta sessão não permitirem o merge (o 2M Prompt bloqueia merge e commit para os agentes), não tente contornar: deixe tudo verificado, escreva os comandos exatos para a pessoa executar e responda DUVIDA.' }),
+  ]),
+  exemplo: Object.freeze({
+    titulo: 'Exemplo: botão Salvar',
+    prompt: [
+      'Cartão de exemplo do modelo: edite, use como base ou exclua.',
+      '',
+      'Objetivo: trocar o texto do botão “Enviar” por “Salvar” na tela de cadastro.',
+      '',
+      'Arquivos que podem ser tocados:',
+      '- a tela de cadastro (onde fica o botão);',
+      '- o teste dessa tela.',
+      '',
+      'O que não pode ser tocado:',
+      '- a main (só o Integrador mexe nela);',
+      '- dependências, package.json e lockfiles;',
+      '- outras telas e o estilo global.',
+      '',
+      'Como saber que terminou:',
+      '- o botão mostra “Salvar” e continua enviando o formulário;',
+      '- os testes do projeto passam;',
+      '- nenhum arquivo fora da lista acima mudou (git status).',
+    ].join('\n'),
+  }),
+});
+
+const quadroDoProjeto = (estado, projectId) => (estado.quadrosPorProjeto || {})[projectId] || null;
+const nomeConcluido = (estado, projectId) => quadroDoProjeto(estado, projectId)?.nomeConcluido || 'Concluído';
+const quadroVazio = (estado, projectId) => !agentesDoProjeto(estado, projectId).length && !estado.tarefas.some(t => t.projectId === projectId);
+function trocarQuadro(estado, projectId, patch) {
+  const atual = quadroDoProjeto(estado, projectId) || {};
+  return { ...estado, quadrosPorProjeto: { ...(estado.quadrosPorProjeto || {}), [projectId]: { ...atual, ...patch } } };
+}
+
+// acrescenta ao quadro o que falta do modelo, sem mexer no que já existe.
+// limite: 'sempre' (restaurar: volta para 2) | 'se_padrao' (só se o projeto não tem limite próprio)
+function aplicarModeloQuadro(estado, projectId, { agora = agoraIso(), gerarId = novoId, limite = 'se_padrao' } = {}) {
+  if (!projectId) throw new ErroFila('Projeto não informado.');
+  const M = MODELO_QUADRO;
+  const eventos = [];
+  const atuais = agentesDoProjeto(estado, projectId);
+  const porNome = (nome) => (lista) => lista.find(a => a.nome.toLowerCase() === nome.toLowerCase()) || null;
+  const novosAg = M.agentes.filter(m => !porNome(m.nome)(atuais));
+  const mantidos = M.agentes.filter(m => porNome(m.nome)(atuais)).map(m => m.nome);
+  if (atuais.length + novosAg.length > MAX_AGENTES_PROJETO) {
+    throw new ErroFila(`O modelo precisa de ${novosAg.length} lista(s) a mais e o projeto já tem ${atuais.length} (máximo ${MAX_AGENTES_PROJETO}). Remova algum agente antes de restaurar.`);
+  }
+  let novo = estado;
+  if (novosAg.length) {
+    novo = definirAgentes(novo, projectId, [...atuais, ...novosAg.map(m => ({ ...m, id: gerarId() }))]);
+    eventos.push({ em: agora, tipo: 'agentes', projectId, acao: 'modelo do quadro', nomes: novosAg.map(m => m.nome) });
+  }
+
+  // conexões em sequência (Programador → Testador → Integrador), só onde o agente ainda não tem saída
+  const ags = agentesDoProjeto(novo, projectId);
+  const doModelo = M.agentes.map(m => porNome(m.nome)(ags));
+  const fl = fluxoDoProjeto(novo, projectId);
+  const conexoes = [...fl.conexoes];
+  const ligadas = [];
+  for (let i = 0; i < doModelo.length - 1; i++) {
+    const de = doModelo[i], para = doModelo[i + 1];
+    if (conexoes.some(c => c.de === de.id)) continue;
+    const tentativa = [...conexoes, { de: de.id, para: para.id, testes: true }];
+    if (cicloNoFluxo(tentativa)) continue;
+    conexoes.push({ de: de.id, para: para.id, testes: true });
+    ligadas.push(`${de.nome} → ${para.nome}`);
+  }
+  if (ligadas.length) {
+    const r = definirFluxo(novo, projectId, { conexoes }, { agora });
+    novo = r.estado;
+    eventos.push({ ...r.evento, acao: 'modelo do quadro: ' + r.evento.acao });
+  }
+
+  // limite de agentes ao mesmo tempo
+  let limiteMudou = null;
+  const proprio = projectId in configDe(novo).limitesPorProjeto;
+  if (limite === 'sempre' || (limite === 'se_padrao' && !proprio)) {
+    const antes = limiteDoProjeto(novo, projectId);
+    if (antes !== M.limite || !proprio) {
+      const r = definirLimiteProjeto(novo, projectId, M.limite, { agora });
+      novo = r.estado;
+      eventos.push({ ...r.evento, motivo: 'modelo do quadro' });
+      if (antes !== M.limite) limiteMudou = { de: antes, para: M.limite };
+    }
+  }
+
+  // cartão de exemplo na Entrada (rascunho: nenhum agente começa sozinho), sem repetir
+  const k = chaveTexto(M.exemplo.prompt);
+  const jaTem = novo.tarefas.some(t => t.projectId === projectId && t.estado !== 'cancelada' && chaveTexto(t.prompt) === k);
+  let exemplo = null;
+  if (!jaTem) {
+    const r = criarTarefa(novo, { projectId, titulo: M.exemplo.titulo, prompt: M.exemplo.prompt, enfileirar: false, coluna: COLUNA_ENTRADA }, { agora, id: gerarId() });
+    exemplo = { ...r.tarefa, exemplo: true };
+    novo = trocarTarefa(r.estado, exemplo);
+    eventos.push({ ...r.evento, motivo: 'cartão de exemplo do modelo do quadro' });
+  }
+
+  // a última lista do modelo se chama “Pronto” (se você deu outro nome, ele fica)
+  const nomeAntes = quadroDoProjeto(novo, projectId)?.nomeConcluido;
+  if (!nomeAntes) novo = trocarQuadro(novo, projectId, { nomeConcluido: M.nomeConcluido });
+
+  return {
+    estado: novo, eventos,
+    resumo: {
+      agentes: novosAg.map(m => m.nome), mantidos, conexoes: ligadas, limite: limiteMudou,
+      exemplo: exemplo ? { id: exemplo.id, numero: exemplo.numero, titulo: exemplo.titulo } : null,
+      nomeConcluido: !nomeAntes ? M.nomeConcluido : null,
+    },
+  };
+}
+const resumoVazio = (r) => !r.agentes.length && !r.conexoes.length && !r.limite && !r.exemplo && !r.nomeConcluido;
+
+// o quadro do projeto foi aberto: na primeira vez, e só se estiver vazio, nasce com o modelo
+function iniciarQuadro(estado, projectId, { agora = agoraIso(), gerarId = novoId } = {}) {
+  if (!projectId) throw new ErroFila('Projeto não informado.');
+  if (quadroDoProjeto(estado, projectId)?.iniciadoEm) return { estado, criado: false, resumo: null };
+  if (!quadroVazio(estado, projectId)) {
+    return { estado: trocarQuadro(estado, projectId, { iniciadoEm: agora, modeloEm: null, avisoModelo: false }), criado: false, resumo: null };
+  }
+  const r = aplicarModeloQuadro(estado, projectId, { agora, gerarId, limite: 'se_padrao' });
+  const novo = trocarQuadro(r.estado, projectId, { iniciadoEm: agora, modeloEm: agora, modeloVersao: MODELO_QUADRO_VERSAO, avisoModelo: true });
+  return { estado: novo, criado: true, resumo: r.resumo, eventos: [...r.eventos, { em: agora, tipo: 'quadro', projectId, acao: 'quadro criado com o modelo pré-definido' }] };
+}
+
+// botão “Restaurar modelo”: acrescenta o que falta (nada que você já tem é trocado ou apagado)
+function restaurarModeloQuadro(estado, projectId, { agora = agoraIso(), gerarId = novoId } = {}) {
+  const r = aplicarModeloQuadro(estado, projectId, { agora, gerarId, limite: 'sempre' });
+  const nada = resumoVazio(r.resumo);
+  const novo = trocarQuadro(r.estado, projectId, { iniciadoEm: quadroDoProjeto(estado, projectId)?.iniciadoEm || agora, modeloEm: agora, modeloVersao: MODELO_QUADRO_VERSAO, avisoModelo: true });
+  return { estado: novo, resumo: r.resumo, nada,
+    eventos: [...r.eventos, { em: agora, tipo: 'quadro', projectId, acao: nada ? 'restaurar modelo: nada faltava' : 'modelo do quadro restaurado' }] };
+}
+
+function fecharAvisoModelo(estado, projectId) {
+  if (!quadroDoProjeto(estado, projectId)?.avisoModelo) return { estado };
+  return { estado: trocarQuadro(estado, projectId, { avisoModelo: false }) };
+}
+
+// nome da última lista do quadro (Concluído, Pronto…); vazio volta para “Concluído”
+function definirNomeConcluido(estado, projectId, nome, { agora = agoraIso() } = {}) {
+  if (!projectId) throw new ErroFila('Projeto não informado.');
+  const n = String(nome ?? '').trim().slice(0, 40);
+  const antes = nomeConcluido(estado, projectId);
+  const novo = trocarQuadro(estado, projectId, { nomeConcluido: n || 'Concluído' });
+  return { estado: novo, evento: antes === nomeConcluido(novo, projectId) ? null : { em: agora, tipo: 'quadro', projectId, acao: `última lista: ${antes} → ${nomeConcluido(novo, projectId)}` } };
+}
+
 // ------------------------------------------------------------ nomes
 function slug(texto, max = 40) {
   const s = String(texto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
@@ -985,4 +1159,6 @@ module.exports = {
   RESULTADO, DESFECHO, novoCodigo, novaEtapa, etapaAtual, fluxoDoProjeto, conexaoDe, cicloNoFluxo, definirFluxo,
   acharMarcas, registrarResultado, ligarSessaoEtapa, pararFluxo, pausarFluxoCartao, avancarFluxo, fimFluxo, decidirFluxo,
   MAX_PROMPTS_ENVIO, previaPromptsParaQuadro, criarCartoesDePrompts,
+  MODELO_QUADRO, MODELO_QUADRO_VERSAO, quadroDoProjeto, quadroVazio, nomeConcluido, aplicarModeloQuadro, iniciarQuadro,
+  restaurarModeloQuadro, fecharAvisoModelo, definirNomeConcluido,
 };

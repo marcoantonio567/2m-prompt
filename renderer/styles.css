@@ -575,6 +575,13 @@ button.run.self-run.pulse { color: #1a1410; background: linear-gradient(90deg, v
 .kb-acoes { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; margin-top: 8px; }
 .kb-acoes button { padding: 2px 7px; }
 .kb-intro { margin: 0 16px 10px; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: var(--radius); font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; }
+/* modelo pré-definido do quadro: aviso de que é só um ponto de partida */
+.kb-aviso-modelo { position: relative; margin: 0 16px 10px; padding: 9px 30px 9px 12px; border: 1px solid rgba(224,137,90,.45); border-left: 3px solid var(--accent); border-radius: var(--radius); background: rgba(224,137,90,.07); font-size: 12.5px; display: flex; flex-direction: column; gap: 3px; }
+.kb-aviso-modelo .x { position: absolute; right: 6px; top: 4px; background: none; border: none; color: var(--muted); cursor: pointer; }
+.kb-exemplo { margin-left: auto; padding: 0 6px; border: 1px dashed var(--accent); border-radius: 4px; color: var(--accent); font-size: 10.5px; flex: none; }
+.kb-config-modelo { margin-top: 14px; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: var(--radius); font-size: 12.5px; }
+.kb-previa-modelo { margin-top: 6px; font-size: 12px; }
+.kb-previa-modelo ul { margin: 0; padding-left: 18px; }
 .kb-modelos { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; font-size: 12px; }
 .kb-icone-cor { display: flex; gap: 6px; }
 .kb-icone-in { width: 52px; text-align: center; }

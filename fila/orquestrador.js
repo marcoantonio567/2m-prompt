@@ -691,6 +691,26 @@ function criarOrquestrador(opts) {
     },
     mover: (id, coluna) => aplicar(e => F.moverTarefa(e, id, String(coluna))).tarefa,
 
+    // ---------------- quadro: modelo pré-definido (ver estados.js)
+    // o quadro do projeto foi aberto: na primeira vez, se estiver vazio, nasce com o modelo
+    iniciarQuadro: (projectId) => {
+      if (store.somenteLeitura || F.quadroDoProjeto(store.estado, projectId)?.iniciadoEm) return { criado: false, resumo: null };
+      const r = aplicar(e => F.iniciarQuadro(e, projectId));
+      return { criado: r.criado, resumo: r.resumo };
+    },
+    // o que “Restaurar modelo” acrescentaria agora (nada é gravado)
+    previaModelo: (projectId) => {
+      const r = F.restaurarModeloQuadro(store.estado, projectId);
+      return { resumo: r.resumo, nada: r.nada };
+    },
+    restaurarModelo: (projectId) => {
+      const r = aplicar(e => F.restaurarModeloQuadro(e, projectId));
+      ciclo();
+      return { resumo: r.resumo, nada: r.nada };
+    },
+    fecharAvisoModelo: (projectId) => { aplicar(e => F.fecharAvisoModelo(e, projectId)); },
+    nomeConcluido: (projectId, nome) => { aplicar(e => F.definirNomeConcluido(e, projectId, nome)); return F.nomeConcluido(store.estado, projectId); },
+
     // ---------------- fluxo automático entre agentes
     // dados: { conexoes: [{ de, para, testes }], pausado }
     definirFluxo: (projectId, dados) => { const r = aplicar(e => F.definirFluxo(e, projectId, dados || {})); ciclo(); return r.fluxo; },
