@@ -573,3 +573,22 @@ button.run.self-run.pulse { color: #1a1410; background: linear-gradient(90deg, v
 .ttab.wt.active { border-color: var(--wt); border-bottom: none; }
 .ttab .wtb { color: var(--wt); font-size: 11px; font-weight: 700; }
 .p-meta .n-wt { color: var(--wt); }
+/* selo de integração com a branch de destino: cantos retos e ⇄ (o estado da tarefa é a pílula
+   arredondada; o lugar é o ⎇ tracejado). Vem do Git, não de "Concluída". */
+.kb-int { display: inline-block; font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 2px; border: 1px solid var(--line-2); color: var(--muted); background: #1a1d22; cursor: pointer; white-space: nowrap; max-width: 210px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.kb-int:hover { filter: brightness(1.25); }
+.kb-int.i-ok { color: #7fd3a4; border-color: rgba(87,184,132,.55); background: rgba(87,184,132,.10); }
+.kb-int.i-pend { color: #9db6ea; border-color: rgba(111,146,216,.6); background: rgba(111,146,216,.10); }
+.kb-int.i-conf { color: #f08a8a; border-color: rgba(224,99,99,.65); background: rgba(224,99,99,.12); font-weight: 600; }
+.kb-int.i-nada { color: var(--faint); }
+.kb-int.i-desc { color: var(--muted); border-style: dotted; border-color: var(--muted); }
+.fila-rev-int { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.fila-rev-int .kb-int { max-width: none; font-size: 12px; line-height: 20px; }
+/* limite de agentes por projeto */
+.fila-lim.acima { border-color: var(--warn, #d9a441); color: var(--warn, #d9a441); }
+.fila-lim-campo { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; }
+.fila-lim-campo > label:first-child { margin: 0; }
+.fila-lim-avisos { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.fila-lim-aviso { font-size: 12px; line-height: 1.45; padding: 6px 9px; border-radius: 6px; background: #1a1d22; border: 1px solid var(--line-2); color: var(--muted); }
+.fila-lim-aviso.t-custo, .fila-lim-aviso.t-desempenho, .fila-lim-aviso.t-conflito { border-color: rgba(217,164,65,.45); color: #e3c58a; }
+.fila-lim-aviso.t-alto { border-color: rgba(224,99,99,.55); color: #f0a0a0; }

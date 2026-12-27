@@ -266,3 +266,117 @@ test('quadro: chamar de novo um cartão interrompido pede confirmação', { skip
   await o2.comando('chamarAgente', t.id, { confirmado: true });
   assert.strictEqual(o2.publico().tarefas[0].estado, 'agente');
 });
+
+test('integração: concluída não é mesclada; o estado só muda quando o Git mostra o merge', { skip: !temGit }, async () => {
+  const c = cenario();
+  const o = c.montar({}, { vigiarGit: false, intervaloIntegracao: 0 });
+  await o.iniciar();
+  const t = await o.comando('criar', { projectId: 'p1', titulo: 'Mudar app', prompt: 'x' });
+  const est = () => o.publico().tarefas.find(x => x.id === t.id);
+  await esperar(() => est().estado === 'agente');
+  const wt = est().worktree;
+  fs.writeFileSync(path.join(wt.pasta, 'app.txt'), 'um\nDOIS\ntres\n');
+  await o.comando('atividade', t.id, 'terminou');
+  await o.comando('rodarTestes', t.id); // sem testes definidos: vai direto para a revisão
+  await esperar(() => est().estado === 'aguardando_revisao');
+  await o.comando('concluir', t.id, { semTestes: true });
+  assert.strictEqual(est().estado, 'concluida');
+  assert.strictEqual(est().integracao.estado, 'pendente'); // aprovada, mas NÃO mesclada
+  assert.strictEqual(est().integracao.destino, 'main');
+  assert.strictEqual(est().integracao.naoCommitadas, 1);
+  assert.ok(o.publico().integracaoVerificadaEm[t.id]);
+
+  // a pessoa commita na worktree e mescla em main pelo terminal: a verificação percebe
+  sh(wt.pasta, 'add', '-A'); sh(wt.pasta, 'commit', '-q', '-m', 'tarefa');
+  sh(c.repo, 'merge', '--no-ff', '-q', '-m', 'merge', wt.branch);
+  await o.comando('verificarIntegracao');
+  assert.strictEqual(est().integracao.estado, 'mesclada');
+  assert.strictEqual(est().integracao.metodo, 'merge');
+
+  // destino trocado para uma branch que não tem o merge
+  sh(c.repo, 'branch', 'outra', 'HEAD~1');
+  const r = await o.comando('definirDestino', t.id, 'outra');
+  assert.strictEqual(r.estado, 'pendente');
+  await assert.rejects(o.comando('definirDestino', t.id, 'nao-existe'), /não existe/);
+  await assert.rejects(o.comando('definirDestino', t.id, wt.branch), /própria branch/);
+  const lista = await o.comando('branchesDestino', t.id);
+  assert.ok(lista.branches.includes('main') && lista.branches.includes('outra') && !lista.branches.includes(wt.branch));
+
+  // diário: cada mudança de estado de integração fica registrada
+  const passos = (await o.comando('eventos', t.id)).filter(e => e.tipo === 'integracao').map(e => e.para);
+  assert.deepStrictEqual(passos, ['pendente', 'mesclada', 'pendente']);
+  // nada disso mexeu na worktree, nem removeu branch
+  assert.ok(fs.existsSync(wt.pasta));
+  assert.ok(sh(c.repo, 'show-ref', '--verify', `refs/heads/${wt.branch}`));
+});
+
+test('integração: worktree removida e branch apagada depois do merge continua provada pelo commit registrado', { skip: !temGit }, async () => {
+  const c = cenario();
+  const o = c.montar({}, { vigiarGit: false, intervaloIntegracao: 0 });
+  await o.iniciar();
+  const t = await o.comando('criar', { projectId: 'p1', titulo: 'B', prompt: 'x' });
+  const est = () => o.publico().tarefas.find(x => x.id === t.id);
+  await esperar(() => est().estado === 'agente');
+  const wt = est().worktree;
+  fs.writeFileSync(path.join(wt.pasta, 'app.txt'), 'um\nDOIS\ntres\n');
+  sh(wt.pasta, 'add', '-A'); sh(wt.pasta, 'commit', '-q', '-m', 'tarefa');
+  await o.comando('verificarIntegracao', t.id);
+  assert.strictEqual(est().integracao.estado, 'pendente');
+  await o.comando('parar', t.id);
+  await o.comando('removerWorktree', t.id);
+  assert.strictEqual(est().integracao.origem, 'branch');
+  sh(c.repo, 'merge', '--no-ff', '-q', '-m', 'merge', wt.branch);
+  sh(c.repo, 'branch', '-d', wt.branch);
+  await o.comando('verificarIntegracao', t.id);
+  assert.strictEqual(est().integracao.estado, 'mesclada');
+  assert.strictEqual(est().integracao.origem, 'commit_registrado');
+  // destino apagado: impossível determinar, mas o último estado conhecido fica guardado
+  sh(c.repo, 'checkout', '-q', '-b', 'temp');
+  sh(c.repo, 'branch', '-D', 'main');
+  await o.comando('verificarIntegracao', t.id);
+  assert.strictEqual(est().integracao.estado, 'desconhecido');
+  assert.strictEqual(est().integracao.ultimoConhecido.estado, 'mesclada');
+});
+
+test('limite por projeto: reduzir não mata sessões; aumentar libera a fila na hora; persiste', { skip: !temGit }, async () => {
+  const c = cenario();
+  let mortos = 0;
+  const o = c.montar({ matar: () => { mortos++; } }, { vigiarGit: false, intervaloIntegracao: 0, matarArvore: async () => { mortos++; } });
+  await o.iniciar();
+  assert.strictEqual(o.publico().limites.p1.limite, 3); // padrão
+  await o.comando('definirLimite', 'p1', 1);
+  const ts = [];
+  for (let i = 0; i < 4; i++) ts.push(await o.comando('criar', { projectId: 'p1', titulo: 'T' + i, prompt: 'x' }));
+  const estados = () => ts.map(t => o.publico().tarefas.find(x => x.id === t.id).estado);
+  await esperar(() => estados()[0] === 'agente');
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepStrictEqual(estados().slice(1), ['na_fila', 'na_fila', 'na_fila']);
+
+  // aumentar: as elegíveis começam sem esperar o próximo ciclo de 15 s
+  const v = await o.comando('definirLimite', 'p1', 3);
+  assert.strictEqual(v.limite, 3);
+  await esperar(() => estados().filter(s => s === 'agente').length === 3);
+  assert.strictEqual(estados()[3], 'na_fila');
+
+  // reduzir para 1 com 3 rodando: ninguém é parado e nada novo começa
+  await o.comando('definirLimite', 'p1', 1);
+  await new Promise(r => setTimeout(r, 300));
+  assert.deepStrictEqual(estados(), ['agente', 'agente', 'agente', 'na_fila']);
+  assert.strictEqual(mortos, 0);
+  assert.deepStrictEqual({ ativos: o.publico().limites.p1.ativos, livre: o.publico().limites.p1.livre }, { ativos: 3, livre: false });
+  // terminar duas (fica 1 = limite): a quarta continua esperando
+  await o.comando('atividade', ts[0].id, 'terminou');
+  await o.comando('atividade', ts[1].id, 'terminou');
+  await new Promise(r => setTimeout(r, 300));
+  assert.strictEqual(estados()[3], 'na_fila');
+  await assert.rejects(o.comando('definirLimite', 'p1', 0), /inteiro/);
+  await assert.rejects(o.comando('definirLimite', 'p1', 'muitos'), /inteiro/);
+
+  // ficou gravado: outro orquestrador sobre a mesma pasta lê o mesmo limite
+  const o2 = c.montar({}, { vigiarGit: false, intervaloIntegracao: 0 });
+  await o2.iniciar();
+  assert.strictEqual(o2.publico().limites.p1.limite, 1);
+  assert.ok(o2.publico().limites.p1.personalizado);
+  const ev = (await o.comando('eventos')).filter(e => e.tipo === 'limite').map(e => `${e.de}→${e.para}`);
+  assert.deepStrictEqual(ev, ['3→1', '1→3', '3→1']);
+});

@@ -237,7 +237,7 @@ ipcMain.on('pty:kill', (_e, id) => { liveIds.delete(id); hostSend('kill', { id }
 // ---------------------------------------------------------------- reiniciar / atualização do código do app
 // arquivos que só valem depois de reiniciar o app (mcp-server.js e launcher.js já valem na próxima sessão)
 const CODE_FILES = ['main.js', 'preload.js', 'pty-host.js', 'renderer/index.html', 'renderer/asking.js', 'renderer/models.js', 'renderer/app.js', 'renderer/styles.css',
-  'renderer/fila.js', 'fila/estados.js', 'fila/store.js', 'fila/bloqueios.js', 'fila/worktree.js', 'fila/orquestrador.js'];
+  'renderer/fila.js', 'fila/estados.js', 'fila/store.js', 'fila/bloqueios.js', 'fila/worktree.js', 'fila/orquestrador.js', 'fila/integracao.js'];
 const codeHashes = {};
 for (const f of CODE_FILES) codeHashes[f] = fileHash(path.join(__dirname, f));
 const changedCode = () => CODE_FILES.filter(f => fileHash(path.join(__dirname, f)) !== codeHashes[f]);

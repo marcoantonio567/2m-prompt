@@ -8,7 +8,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { novoEstado, CONFIG_PADRAO } = require('./estados');
+const { novoEstado, migrarConfig } = require('./estados');
 
 const VERSAO = 1;
 const ID_SEGURO = /^[A-Za-z0-9_-]{1,64}$/;
@@ -18,7 +18,7 @@ function validar(estado) {
   if (!Array.isArray(estado.tarefas) || !Array.isArray(estado.execucoes)) throw new Error('faltam as listas de tarefas/execuções');
   return {
     ...novoEstado(), ...estado,
-    config: { ...CONFIG_PADRAO, ...(estado.config || {}) },
+    config: migrarConfig(estado.config).config, // configurações antigas são convertidas (ver migrarConfig)
     testesPorProjeto: estado.testesPorProjeto || {},
     agentesPorProjeto: estado.agentesPorProjeto || {},
   };
@@ -37,8 +37,10 @@ function criarStore(dir) {
   }
 
   // { estado, avisos[] }. Arquivo estragado: guarda uma cópia e tenta o .bak; nunca apaga nada.
+  let migrada = false; // a configuração foi convertida de um formato antigo e ainda não foi gravada
   function carregar() {
     const avisos = [];
+    migrada = false;
     let estado = null;
     try {
       const bruto = lerArquivo(arquivo);
@@ -47,6 +49,11 @@ function criarStore(dir) {
         avisos.push(`A fila foi gravada por uma versão mais nova do app (formato ${bruto.versao}). Ela fica só para leitura, para não estragar os dados.`);
       }
       estado = validar(bruto);
+      const mig = migrarConfig(bruto.config);
+      if (mig.migrou) {
+        migrada = true;
+        avisos.push(`O limite de agentes agora é por projeto, sem teto somando todos. O limite antigo (${mig.config.limiteGlobalAntigo} para todos os projetos juntos) virou ${mig.config.limitePadrao} por projeto; mude o de cada um no botão 👥 da barra da fila.`);
+      }
     } catch (e) {
       if (e.code !== 'ENOENT') {
         const copia = arquivo + '.corrompido-' + Date.now();
@@ -131,6 +138,7 @@ function criarStore(dir) {
     carregar, salvar, registrar, aplicar,
     get estado() { if (!atual) carregar(); return atual; },
     get somenteLeitura() { return somenteLeitura; },
+    get migrada() { return migrada; },
     caminhoLog, anexarLog, lerLog, lerEventos,
   };
 }

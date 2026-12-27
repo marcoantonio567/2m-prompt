@@ -72,7 +72,8 @@ test('planejar: dependência cancelada pede decisão humana', () => {
 });
 
 test('planejar: respeita o limite de agentes e a pausa', () => {
-  const { e, ids } = comTarefas(3);
+  const { e: e0, ids } = comTarefas(3);
+  const e = F.definirLimiteProjeto(e0, 'p1', 2).estado;
   assert.strictEqual(F.planejar(e).filter(a => a.tipo === 'iniciar_tarefa').length, 2);
   const s = F.transicionar(e, ids[0], 'preparando').estado;
   assert.deepStrictEqual(tipos(F.planejar(s)), [`iniciar_tarefa:${ids[1]}`]);
