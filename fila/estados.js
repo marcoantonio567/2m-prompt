@@ -35,10 +35,10 @@ const TAREFA_TRANSICOES = {
   preparando: ['agente', 'conflito', 'erro', 'parada', 'interrompida', 'cancelada'],
   agente: ['esperando_voce', 'agente_terminou', 'parada', 'erro', 'interrompida', 'cancelada'],
   esperando_voce: ['agente', 'agente_terminou', 'parada', 'interrompida', 'cancelada'],
-  agente_terminou: ['agente', 'testando', 'conflito', 'parada', 'cancelada'],
+  agente_terminou: ['agente', 'testando', 'na_fila', 'conflito', 'parada', 'cancelada'],
   testando: ['testes_falharam', 'aguardando_revisao', 'agente', 'parada', 'interrompida', 'erro', 'cancelada'],
   testes_falharam: ['testando', 'agente', 'agente_terminou', 'parada', 'cancelada'],
-  aguardando_revisao: ['concluida', 'testando', 'agente', 'agente_terminou', 'conflito', 'cancelada'],
+  aguardando_revisao: ['concluida', 'testando', 'agente', 'agente_terminou', 'na_fila', 'conflito', 'cancelada'],
   conflito: ['na_fila', 'agente_terminou', 'aguardando_revisao', 'testes_falharam', 'parada', 'cancelada'],
   parada: ['na_fila', 'agente', 'agente_terminou', 'testando', 'cancelada'],
   interrompida: ['na_fila', 'agente', 'agente_terminou', 'testando', 'cancelada'],
@@ -86,7 +86,7 @@ const agoraIso = () => new Date().toISOString();
 const novoId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 function novoEstado() {
-  return { versao: 1, proximoNumero: 1, pausada: false, config: { ...CONFIG_PADRAO }, tarefas: [], execucoes: [], testesPorProjeto: {}, agentesPorProjeto: {} };
+  return { versao: 1, proximoNumero: 1, pausada: false, config: { ...CONFIG_PADRAO }, tarefas: [], execucoes: [], testesPorProjeto: {}, agentesPorProjeto: {}, fluxosPorProjeto: {} };
 }
 
 const acharTarefa = (estado, id) => estado.tarefas.find(t => t.id === id) || null;
@@ -132,7 +132,9 @@ function criarTarefa(estado, dados, { agora = agoraIso(), id = novoId() } = {}) 
     estado: enfileirar ? 'na_fila' : 'rascunho',
     coluna: String(dados.coluna || COLUNA_ENTRADA), // lista do quadro: 'entrada' ou o id de um agente
     agenteColuna: null,  // o agente do quadro que roda (ou rodou por último) neste cartão
-    trabalhos: [],       // [{ agenteId, nome, em }] agentes do quadro chamados neste cartão
+    trabalhos: [],       // etapas: os agentes do quadro chamados neste cartão, em ordem (ver novaEtapa)
+    fluxoParada: null,   // { etapaId, motivo, causa, em }: o fluxo automático parou e espera você
+    fluxoPausado: false, // você pausou o fluxo automático só deste cartão
     motivo: '',
     criadaEm: agora, atualizadaEm: agora,
     worktree: null,      // { pasta, branch, baseSha, baseRef, criadaEm }
@@ -394,6 +396,7 @@ function avaliarConclusao(estado, tarefa, { testesObrigatorios, impressaoAtual, 
 //   { tipo: 'iniciar_execucao', execucaoId, bloqueios: [] }    bloqueios a adquirir antes
 //   { tipo: 'parar_execucao', execucaoId, motivo }             a tarefa foi parada/cancelada
 //   { tipo: 'fim_testes', tarefaId, passou }
+//   { tipo: 'parar_fluxo'|'testar_fluxo'|'avancar_fluxo'|'fim_fluxo', tarefaId, etapaId, … } ver decidirFluxo
 // bloqueiosOcupados: bloqueios que alguém de fora do app está segurando.
 function planejar(estado, { bloqueiosOcupados = [] } = {}) {
   const cfg = { ...CONFIG_PADRAO, ...(estado.config || {}) };
@@ -415,6 +418,9 @@ function planejar(estado, { bloqueiosOcupados = [] } = {}) {
     const obrig = daRodada.filter(e => e.obrigatorio);
     acoes.push({ tipo: 'fim_testes', tarefaId: t.id, passou: obrig.every(e => e.estado === 'passou') });
   }
+
+  // fluxo automático entre agentes: parar, testar, passar adiante ou encerrar
+  for (const t of ordem) { const a = decidirFluxo(estado, t); if (a) acoes.push(a); }
 
   if (!estado.pausada) {
     let comAgente = estado.tarefas.filter(t => TAREFA_COM_AGENTE.includes(t.estado)).length;
@@ -545,7 +551,12 @@ function definirAgentes(estado, projectId, lista) {
     const ocupado = estado.tarefas.find(t => t.projectId === projectId && t.coluna === antigo.id && (TAREFA_OCUPADA.includes(t.estado) || ['na_fila', 'bloqueada'].includes(t.estado)));
     if (ocupado) throw new ErroFila(`O agente “${antigo.nome}” está com o cartão ${rotulo(ocupado)} em andamento: pare ou tire da fila antes de removê-lo.`);
   }
-  return { ...estado, agentesPorProjeto: { ...(estado.agentesPorProjeto || {}), [projectId]: agentes } };
+  // conexões do fluxo com um agente que saiu deixam de existir
+  const fl = fluxoDoProjeto(estado, projectId);
+  const conexoes = fl.conexoes.filter(c => ids.has(c.de) && ids.has(c.para));
+  const fluxos = conexoes.length === fl.conexoes.length ? estado.fluxosPorProjeto || {}
+    : { ...(estado.fluxosPorProjeto || {}), [projectId]: { ...fl, conexoes } };
+  return { ...estado, agentesPorProjeto: { ...(estado.agentesPorProjeto || {}), [projectId]: agentes }, fluxosPorProjeto: fluxos };
 }
 
 // a lista em que o cartão aparece: concluído vai para "Concluído"; agente removido volta para "Entrada"
@@ -569,13 +580,16 @@ function moverTarefa(estado, id, coluna, { agora = agoraIso() } = {}) {
   if (['na_fila', 'bloqueada'].includes(t.estado)) throw new ErroFila(`O cartão ${rotulo(t)} está na fila para rodar: tire da fila antes de mover.`, 'estado');
   const de = colunaDe(estado, t);
   if (de === coluna) return { estado, tarefa: t, evento: null };
-  const nova = { ...t, coluna, atualizadaEm: agora };
+  // mover à mão encerra a etapa atual: o fluxo automático só volta quando um agente for chamado
+  const nova = { ...t, coluna, trabalhos: encerrarEtapa(t, 'movido', agora), fluxoParada: null, atualizadaEm: agora };
   const acao = `movido: ${nomeColuna(estado, t.projectId, de)} → ${nomeColuna(estado, t.projectId, coluna)}`;
   return { estado: trocarTarefa(estado, nova), tarefa: nova, evento: { em: agora, tipo: 'tarefa', id, numero: t.numero, acao } };
 }
 
-// o agente da lista vai trabalhar no cartão: ferramenta, modelo e esforço passam a ser os dele
-function chamarAgente(estado, id, { agora = agoraIso() } = {}) {
+// o agente da lista vai trabalhar no cartão: ferramenta, modelo e esforço passam a ser os dele.
+// Cada chamada é uma etapa nova (com código próprio); a etapa anterior que ainda não tinha desfecho
+// fica como "substituída", para o fluxo automático nunca seguir a partir dela.
+function chamarAgente(estado, id, { agora = agoraIso(), etapaId, codigo } = {}) {
   const t = exigirTarefa(estado, id);
   const coluna = colunaDe(estado, t);
   const ag = acharAgente(estado, t.projectId, coluna);
@@ -584,10 +598,236 @@ function chamarAgente(estado, id, { agora = agoraIso() } = {}) {
   if (TAREFA_OCUPADA.includes(t.estado)) throw new ErroFila(`Já tem um agente ou teste trabalhando no cartão ${rotulo(t)}.`, 'estado');
   if (['na_fila', 'bloqueada'].includes(t.estado)) throw new ErroFila(`O cartão ${rotulo(t)} já está na fila.`, 'estado');
   if (t.estado === 'conflito') throw new ErroFila(`O cartão ${rotulo(t)} tem uma decisão sua pendente.`, 'estado');
-  const trabalhos = [...(t.trabalhos || []), { agenteId: ag.id, nome: ag.nome, em: agora }].slice(-50);
-  const nova = { ...t, coluna: ag.id, agenteColuna: ag.id, agente: ag.ferramenta, modelo: ag.modelo, esforco: ag.esforco, trabalhos, atualizadaEm: agora };
-  return { estado: trocarTarefa(estado, nova), tarefa: nova, agente: ag,
-    evento: { em: agora, tipo: 'tarefa', id, numero: t.numero, acao: `agente “${ag.nome}” chamado` } };
+  const etapa = novaEtapa(ag, { agora, id: etapaId, codigo, rodadaInicio: t.rodadaTestes || 0 });
+  const trabalhos = [...encerrarEtapa(t, 'substituida', agora), etapa].slice(-50);
+  const nova = { ...t, coluna: ag.id, agenteColuna: ag.id, agente: ag.ferramenta, modelo: ag.modelo, esforco: ag.esforco, trabalhos, fluxoParada: null, atualizadaEm: agora };
+  return { estado: trocarTarefa(estado, nova), tarefa: nova, agente: ag, etapa,
+    evento: { em: agora, tipo: 'tarefa', id, numero: t.numero, acao: `agente “${ag.nome}” chamado`, etapa: etapa.id } };
+}
+
+// ------------------------------------------------------------ fluxo automático entre agentes
+// Cada projeto liga os seus agentes em conexões “de → para” (ex.: Programador → Testador → Revisor).
+// Cada agente passa para no máximo um próximo e não pode haver ciclo, então um cartão passa por cada
+// agente uma vez só por fluxo. Quando a etapa de um agente termina COM SUCESSO EXPLÍCITO (o agente
+// escreve o código da etapa seguido de :OK e para de trabalhar; se a conexão pedir, os testes do
+// projeto passam), o cartão vai para a lista do próximo e entra na fila: a sessão nova dele começa
+// quando o planejador deixar (limite de agentes, dependências, fila pausada, confirmação de efeitos
+// externos). Falha, interrupção, dúvida, testes falhando ou silêncio PARAM o fluxo com o motivo.
+// Nada aqui conclui o cartão: o último agente deixa o cartão para a sua revisão.
+const MARCAS = { OK: 'ok', FALHOU: 'falhou', DUVIDA: 'duvida', 'DÚVIDA': 'duvida' };
+const RESULTADO = { ok: 'OK', falhou: 'falhou', duvida: 'dúvida' };
+const DESFECHO = { avancou: 'passou para o próximo', fim: 'fim do fluxo', movido: 'cartão movido à mão', substituida: 'outro agente foi chamado' };
+
+// código curto da etapa, sem letras que se confundem; o agente o escreve com o resultado
+function novoCodigo() {
+  const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  let s = '';
+  for (let i = 0; i < 6; i++) s += abc[Math.floor(Math.random() * abc.length)];
+  return s;
+}
+
+// etapa = uma chamada de um agente no cartão (fica em t.trabalhos, que é o histórico do cartão)
+function novaEtapa(ag, { agora = agoraIso(), id = novoId(), codigo = novoCodigo(), automatico = false, de = null, rodadaInicio = 0 } = {}) {
+  return {
+    id, agenteId: ag.id, nome: ag.nome, icone: ag.icone, em: agora,
+    codigo,             // o agente escreve CODIGO:OK / CODIGO:FALHOU motivo / CODIGO:DUVIDA pergunta
+    automatico, de,     // aberta pelo fluxo (e a partir de qual etapa)
+    rodadaInicio,       // rodada de testes quando a etapa começou: testes depois disso são desta etapa
+    ptyId: null, sessoes: [], // sessão (aba) atual e todas as que esta etapa já teve
+    resultado: null, resumo: '', resultadoEm: null, resultadoPor: null, marcas: [],
+    desfecho: null, desfechoEm: null, proxima: null,
+  };
+}
+const etapaAtual = (t) => { const e = (t.trabalhos || []).at(-1); return e && e.id ? e : null; };
+function encerrarEtapa(t, desfecho, agora) {
+  const e = etapaAtual(t);
+  if (!e || e.desfecho) return t.trabalhos || [];
+  return t.trabalhos.map(x => (x.id === e.id ? { ...x, desfecho, desfechoEm: agora } : x));
+}
+function trocarEtapa(t, etapaId, patch) {
+  return (t.trabalhos || []).map(x => (x.id === etapaId ? { ...x, ...patch } : x));
+}
+
+const fluxoDoProjeto = (estado, projectId) => {
+  const f = (estado.fluxosPorProjeto || {})[projectId] || {};
+  return { conexoes: f.conexoes || [], pausado: !!f.pausado };
+};
+const conexaoDe = (estado, projectId, agenteId) => fluxoDoProjeto(estado, projectId).conexoes.find(c => c.de === agenteId) || null;
+
+// com no máximo uma saída por agente, basta seguir a corrente a partir de cada um
+function cicloNoFluxo(conexoes) {
+  const prox = new Map(conexoes.map(c => [c.de, c.para]));
+  for (const inicio of prox.keys()) {
+    const visto = new Set([inicio]);
+    let x = prox.get(inicio);
+    while (x != null) {
+      if (visto.has(x)) return [...visto, x];
+      visto.add(x);
+      x = prox.get(x);
+    }
+  }
+  return null;
+}
+
+function definirFluxo(estado, projectId, { conexoes, pausado } = {}, { agora = agoraIso() } = {}) {
+  if (!projectId) throw new ErroFila('Projeto não informado.');
+  const atual = fluxoDoProjeto(estado, projectId);
+  const nome = (id) => acharAgente(estado, projectId, id)?.nome || id;
+  let lista = atual.conexoes;
+  if (conexoes !== undefined) {
+    lista = [];
+    for (const c of conexoes || []) {
+      const de = String(c?.de || ''), para = String(c?.para || '');
+      if (!de || !para) continue; // "fim do fluxo"
+      if (!acharAgente(estado, projectId, de) || !acharAgente(estado, projectId, para)) throw new ErroFila('A conexão liga um agente que não existe neste projeto.');
+      if (de === para) throw new ErroFila(`“${nome(de)}” não pode passar o cartão para ele mesmo.`);
+      if (lista.some(x => x.de === de)) throw new ErroFila(`“${nome(de)}” só pode passar o cartão para um agente.`);
+      lista.push({ de, para, testes: c.testes !== false });
+    }
+    const ciclo = cicloNoFluxo(lista);
+    if (ciclo) throw new ErroFila(`Essas conexões formam um ciclo (${ciclo.map(nome).join(' → ')}): o cartão nunca sairia do fluxo.`);
+  }
+  const novo = { conexoes: lista, pausado: pausado === undefined ? atual.pausado : !!pausado };
+  const desc = lista.map(c => `${nome(c.de)} → ${nome(c.para)}${c.testes ? ' (com testes)' : ''}`).join('; ') || 'sem conexões';
+  return {
+    estado: { ...estado, fluxosPorProjeto: { ...(estado.fluxosPorProjeto || {}), [projectId]: novo } },
+    fluxo: novo,
+    evento: { em: agora, tipo: 'fluxo', projectId, acao: (pausado !== undefined && pausado !== atual.pausado ? (novo.pausado ? 'fluxo pausado; ' : 'fluxo retomado; ') : '') + desc },
+  };
+}
+
+// procura o resultado que o agente escreveu na tela: "CODIGO:OK", "CODIGO:FALHOU motivo", "CODIGO:DUVIDA pergunta".
+// O texto do pedido traz o código mas nunca "CODIGO:" seguido do resultado, então o eco do pedido não conta.
+// Tolera códigos de cor e quebras de linha do terminal no meio do código.
+const ANSI = /\x1b\[[0-9;?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[@-Z\\-_=>]/g;
+function acharMarcas(bruto, codigo) {
+  if (!codigo || !/^[A-Z0-9]{4,12}$/.test(codigo)) return [];
+  const txt = String(bruto || '').replace(ANSI, '').replace(/\r\n?/g, '\n');
+  const re = new RegExp(codigo.split('').join('\\s*') + '\\s*:\\s*(OK|FALHOU|D[UÚ]VIDA)(?![A-Za-zÀ-ú])([^\\n]{0,300})', 'gi');
+  const out = [];
+  let m;
+  while ((m = re.exec(txt))) {
+    const resultado = MARCAS[m[1].toUpperCase()];
+    const resumo = m[2].replace(/^[\s:–—\-.,]+/, '').replace(/[`*_\s]+$/, '').trim().slice(0, 300);
+    out.push({ resultado, resumo, fim: m.index + m[0].length });
+  }
+  return out;
+}
+
+// o agente informou o resultado da etapa. Vale só para a etapa atual e ainda sem desfecho; a mesma marca
+// repetida (o terminal redesenha a tela) não conta de novo. Uma marca nova do mesmo agente desfaz a
+// parada que a marca anterior (ou a falta dela) causou: ex. ele tinha uma dúvida, você respondeu e ele terminou.
+function registrarResultado(estado, id, etapaId, { resultado, resumo = '' }, { agora = agoraIso(), por = 'agente' } = {}) {
+  const t = exigirTarefa(estado, id);
+  const e = etapaAtual(t);
+  if (!e || e.id !== etapaId || e.desfecho || !RESULTADO[resultado]) return { estado, tarefa: t, evento: null };
+  const chave = `${resultado}|${resumo}`;
+  if (por === 'agente' && (e.marcas || []).includes(chave)) return { estado, tarefa: t, evento: null };
+  const etapa = { ...e, resultado, resumo: String(resumo || '').slice(0, 300), resultadoEm: agora, resultadoPor: por,
+    marcas: por === 'agente' ? [...(e.marcas || []), chave].slice(-20) : e.marcas || [] };
+  const libera = t.fluxoParada && (por === 'voce' || (t.fluxoParada.etapaId === e.id && ['agente', 'sem_resultado'].includes(t.fluxoParada.causa)));
+  const nova = { ...t, trabalhos: trocarEtapa(t, e.id, etapa), fluxoParada: libera ? null : t.fluxoParada, atualizadaEm: agora };
+  const quem = por === 'voce' ? 'você confirmou' : `${e.nome} informou`;
+  return { estado: trocarTarefa(estado, nova), tarefa: nova, etapa,
+    evento: { em: agora, tipo: 'tarefa', id, numero: t.numero, etapa: e.id, acao: `etapa ${e.nome}: ${quem} ${RESULTADO[resultado]}${resumo ? ' — ' + resumo : ''}` } };
+}
+
+// a sessão (aba) em que a etapa está rodando agora
+function ligarSessaoEtapa(estado, id, etapaId, ptyId, { agora = agoraIso() } = {}) {
+  const t = exigirTarefa(estado, id);
+  const e = (t.trabalhos || []).find(x => x.id === etapaId);
+  if (!e) return { estado, tarefa: t };
+  const sessoes = [...(e.sessoes || []), { ptyId, em: agora }].slice(-10);
+  const nova = { ...t, trabalhos: trocarEtapa(t, etapaId, { ptyId, sessoes }), atualizadaEm: agora };
+  return { estado: trocarTarefa(estado, nova), tarefa: nova };
+}
+
+function pararFluxo(estado, id, { etapaId, motivo, causa }, { agora = agoraIso() } = {}) {
+  const t = exigirTarefa(estado, id);
+  const nova = { ...t, fluxoParada: { etapaId, motivo, causa, em: agora }, atualizadaEm: agora };
+  return { estado: trocarTarefa(estado, nova), tarefa: nova,
+    evento: { em: agora, tipo: 'tarefa', id, numero: t.numero, etapa: etapaId, acao: `fluxo parado: ${motivo}` } };
+}
+
+function pausarFluxoCartao(estado, id, sim, { agora = agoraIso() } = {}) {
+  const t = exigirTarefa(estado, id);
+  // retomar também tira a parada: o planejador olha de novo e, se o motivo continuar, para outra vez
+  const nova = { ...t, fluxoPausado: !!sim, fluxoParada: sim ? t.fluxoParada : null, atualizadaEm: agora };
+  return { estado: trocarTarefa(estado, nova), tarefa: nova,
+    evento: { em: agora, tipo: 'tarefa', id, numero: t.numero, acao: sim ? 'fluxo do cartão pausado por você' : 'fluxo do cartão retomado por você' } };
+}
+
+// o cartão passa para o próximo agente e entra na fila. Uma gravação só: marcar a etapa como
+// "passou" e criar a próxima acontecem juntas, então nem um reinício no meio faz isso duas vezes.
+function avancarFluxo(estado, id, etapaId, { agora = agoraIso(), novaEtapaId, codigo } = {}) {
+  const t = exigirTarefa(estado, id);
+  const e = etapaAtual(t);
+  if (!e || e.id !== etapaId || e.desfecho) throw new ErroFila(`A etapa do cartão ${rotulo(t)} já foi encerrada.`, 'duplicado');
+  if (e.resultado !== 'ok') throw new ErroFila(`A etapa de ${e.nome} não terminou com sucesso.`, 'fluxo');
+  if (!['agente_terminou', 'aguardando_revisao'].includes(t.estado)) throw new ErroFila(`O cartão ${rotulo(t)} está em “${TAREFA[t.estado]}”.`, 'fluxo');
+  const con = conexaoDe(estado, t.projectId, e.agenteId);
+  const ag = con && acharAgente(estado, t.projectId, con.para);
+  if (!ag) throw new ErroFila(`${e.nome} não passa o cartão para nenhum agente.`, 'fluxo');
+  const proxima = novaEtapa(ag, { agora, id: novaEtapaId, codigo, automatico: true, de: e.id, rodadaInicio: t.rodadaTestes || 0 });
+  const trabalhos = [...trocarEtapa(t, e.id, { desfecho: 'avancou', desfechoEm: agora, proxima: proxima.id }), proxima].slice(-50);
+  const motivo = `fluxo: ${e.nome} → ${ag.nome}`;
+  const r = transicionar(estado, id, 'na_fila', { agora, motivo, patch: {
+    coluna: ag.id, agenteColuna: ag.id, agente: ag.ferramenta, modelo: ag.modelo, esforco: ag.esforco, trabalhos, fluxoParada: null,
+  } });
+  return { ...r, etapa: proxima, eventos: [{ em: agora, tipo: 'tarefa', id, numero: t.numero, etapa: proxima.id, acao: `${motivo} (automático)` }] };
+}
+
+function fimFluxo(estado, id, etapaId, { agora = agoraIso() } = {}) {
+  const t = exigirTarefa(estado, id);
+  const e = etapaAtual(t);
+  if (!e || e.id !== etapaId || e.desfecho) return { estado, tarefa: t, evento: null };
+  const nova = { ...t, trabalhos: trocarEtapa(t, e.id, { desfecho: 'fim', desfechoEm: agora }), atualizadaEm: agora };
+  return { estado: trocarTarefa(estado, nova), tarefa: nova,
+    evento: { em: agora, tipo: 'tarefa', id, numero: t.numero, etapa: e.id, acao: `fluxo terminou em ${e.nome}: falta a sua revisão` } };
+}
+
+// o que o fluxo automático deve fazer com o cartão agora (ou null)
+//   { tipo: 'parar_fluxo', motivo, causa }  causa: agente | sem_resultado | falha | voce | testes
+//   { tipo: 'testar_fluxo' }  { tipo: 'avancar_fluxo', para }  { tipo: 'fim_fluxo' }
+function decidirFluxo(estado, t) {
+  if (TAREFA_FINAL.includes(t.estado)) return null;
+  const e = etapaAtual(t);
+  if (!e || e.desfecho) return null;
+  if (!acharAgente(estado, t.projectId, e.agenteId)) return null; // agente removido do quadro
+  const fl = fluxoDoProjeto(estado, t.projectId);
+  const con = fl.conexoes.find(c => c.de === e.agenteId) || null;
+  if (!con && !e.automatico) return null; // agente fora de qualquer fluxo: tudo como antes
+  if (t.fluxoParada || t.fluxoPausado || fl.pausado) return null;
+  const base = { tarefaId: t.id, etapaId: e.id };
+  const parar = (causa, motivo) => ({ ...base, tipo: 'parar_fluxo', causa, motivo });
+
+  if (['interrompida', 'erro', 'parada'].includes(t.estado)) {
+    return parar(t.estado === 'parada' ? 'voce' : 'falha', `${e.nome}: ${TAREFA[t.estado].toLowerCase()}${t.motivo ? ` (${t.motivo})` : ''}`);
+  }
+  // etapa que ainda não abriu sessão (o agente nem começou): não há o que avaliar
+  if (!(e.sessoes || []).length) return null;
+  if (e.resultado === 'falhou') return parar('agente', `${e.nome} informou que a etapa falhou${e.resumo ? ': ' + e.resumo : ''}`);
+  if (e.resultado === 'duvida') return parar('agente', `${e.nome} tem uma dúvida${e.resumo ? ': ' + e.resumo : ''}`);
+  if (decisoesPendentes(t).length) return null; // a decisão já aparece no cartão; o fluxo espera
+  const conflito = (t.conflitos || []).filter(c => c.simulacao === 'conflita' && !c.aceito);
+  if (conflito.length && ['agente_terminou', 'aguardando_revisao'].includes(t.estado)) {
+    return parar('conflito', `conflito de arquivos sem decisão: ${conflito.slice(0, 3).map(c => `${c.arquivo} (${c.com})`).join('; ')}`);
+  }
+  const ok = e.resultado === 'ok';
+  const exigeTestes = !!con?.testes && testesDoProjeto(estado, t.projectId).length > 0;
+  const testou = (t.rodadaTestes || 0) > (e.rodadaInicio || 0);
+
+  if (t.estado === 'agente_terminou' || t.estado === 'aguardando_revisao') {
+    if (!ok) return parar('sem_resultado', `${e.nome} parou sem informar o resultado da etapa (o código ${e.codigo}); sem isso o fluxo não segue`);
+    if (!con) return { ...base, tipo: 'fim_fluxo' };
+    if (exigeTestes && (t.estado === 'agente_terminou' || !testou)) return { ...base, tipo: 'testar_fluxo' };
+    return { ...base, tipo: 'avancar_fluxo', para: con.para };
+  }
+  if (t.estado === 'testes_falharam' && testou) {
+    const falhos = estado.execucoes.filter(x => x.tarefaId === t.id && x.rodada === t.rodadaTestes && x.obrigatorio && x.estado !== 'passou').map(x => x.nome);
+    return parar('testes', `os testes falharam depois de ${e.nome}${falhos.length ? ': ' + falhos.join(', ') : ''}`);
+  }
+  return null;
 }
 
 // ------------------------------------------------------------ nomes
@@ -608,4 +848,6 @@ module.exports = {
   planejar, bloqueiosDe, reconciliar, slug, nomeBranch,
   COLUNA_ENTRADA, COLUNA_CONCLUIDO, CORES_AGENTE, TAREFA_OCUPADA, TAREFA_CHAMAR_DE_NOVO,
   normalizarAgente, agentesDoProjeto, acharAgente, definirAgentes, colunaDe, nomeColuna, moverTarefa, chamarAgente,
+  RESULTADO, DESFECHO, novoCodigo, novaEtapa, etapaAtual, fluxoDoProjeto, conexaoDe, cicloNoFluxo, definirFluxo,
+  acharMarcas, registrarResultado, ligarSessaoEtapa, pararFluxo, pausarFluxoCartao, avancarFluxo, fimFluxo, decidirFluxo,
 };

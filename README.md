@@ -260,6 +260,51 @@ trabalhando ao mesmo tempo sem um mexer no que o outro está fazendo.
   O ponto colorido da aba e a pílula do cartão continuam mostrando o **estado** (rodando, sua vez, terminou): lugar e estado usam sinais diferentes.
 - **☰ Lista** mostra as mesmas tarefas no formato de lista, como antes.
 
+### ⛓ Fluxo automático entre agentes
+Liga os agentes do projeto para o cartão passar **sozinho** de um para o outro, por exemplo **Programador → Testador → Revisor**,
+sempre na mesma worktree. Num projeto sem agentes, **✨ Começar com Programador → Testador → Revisor em fluxo** cria os três já ligados.
+
+**Como configurar**
+1. No quadro do projeto, clique em **⛓ Fluxo** (aparece quando há dois agentes ou mais).
+2. Para cada agente, escolha em **passa para** o próximo, ou *ninguém (fim do fluxo)*. **⇉ Ligar em sequência** liga as listas
+   da esquerda para a direita. Cada agente passa para **um** só; dois agentes podem passar para o mesmo.
+3. **🧪 testes antes** (por conexão): roda os testes do projeto (🧪 Testes) na worktree antes de passar; se falharem, o fluxo para.
+4. **Salvar**. Ciclos (ex.: Revisor → Programador) são recusados na hora, com o caminho que fecha o ciclo.
+5. Ponha um cartão na lista do primeiro agente e clique em **▶ Chamar** (ou use *Começar sozinho* no agente). Daí em diante o fluxo segue.
+
+No quadro, uma seta **➜** liga as listas vizinhas, o cabeçalho de cada lista diz para quem ela passa (clique para editar) e o
+cartão mostra **⛓ → próximo** e a trilha das etapas com o resultado de cada uma (✓ OK, ✕ falhou, ? dúvida, … em andamento).
+
+**Quando o cartão passa adiante**: só com **sucesso explícito**. Cada chamada de agente é uma **etapa** com um código próprio
+(ex.: `K7Q2XD`), que vai no texto que o agente recebe. Ao terminar, ele escreve `K7Q2XD:OK`, `K7Q2XD:FALHOU motivo` ou
+`K7Q2XD:DUVIDA pergunta`. Com **OK** e o agente parado (e os testes passando, se a conexão pedir), o cartão vai para a lista do
+próximo e **entra na fila**: a sessão nova do próximo agente abre quando houver vaga, respeitando o limite de agentes,
+as dependências, a fila pausada e a confirmação de efeitos externos. A aba nova é **⇶ #n ⛓ <agente>**.
+
+**Quando o fluxo para** (o cartão mostra **⛔ Fluxo parado** com o motivo e fica onde está):
+- o agente escreveu FALHOU ou DUVIDA (responda na sessão: se ele depois escrever OK, o fluxo segue sozinho);
+- o agente parou **sem** escrever o código, ou a sessão foi encerrada/caiu sem OK: **silêncio não é sucesso**;
+- a sessão foi interrompida, deu erro ou você parou;
+- os testes da conexão falharam (se passarem depois, em *Rodar de novo*, o fluxo segue sozinho);
+- apareceu um conflito de arquivos sem decisão (decisões pendentes fazem o fluxo esperar).
+
+No bloco de parada: **✓ Etapa OK** (você conferiu e confirma; fica registrado que foi você), **⌨ Sessão** e **▶ Tentar seguir**
+(olha de novo depois de você resolver algo).
+
+**Pausar, retomar e editar**: *Pausar o fluxo deste projeto* (em ⛓ Fluxo) deixa os cartões terminarem a etapa atual e esperarem;
+⋯ no cartão → *Pausar/Retomar o fluxo automático deste cartão*. Dá para editar as conexões a qualquer momento: vale a conexão
+existente no momento em que a etapa termina. Mover o cartão à mão ou chamar outro agente encerra a etapa atual.
+
+**Sem duplicar, nem depois de reiniciar**: marcar a etapa como "passou" e criar a próxima é uma gravação só, e cada etapa avança
+uma vez. Ao abrir o app, o que ainda roda é reatado (inclusive um OK escrito com o app fechado, lido do que o terminal guardou);
+o que perdeu a sessão vira *Interrompida* e **para** o fluxo, nada recomeça sozinho. A pausa também fica gravada.
+
+**Histórico**: 📜 Histórico (ou duplo clique no cartão) lista as etapas: agente, quando começou, a sessão (`#n`), o resultado
+e o desfecho (passou adiante, fim do fluxo, movido, substituída). Tudo fica também no diário `eventos.jsonl`.
+
+O fluxo **nunca** faz commit, merge, push ou publicação e **não conclui** o cartão: o último agente deixa o cartão para a sua revisão,
+e o **Concluído** continua exigindo os testes válidos e a sua aprovação.
+
 ### Por baixo: a fila
 
 - **Uma worktree por tarefa**: cada tarefa ganha uma pasta e uma branch próprias (`2m/<n>-<título>`), criadas a partir da base
@@ -359,8 +404,8 @@ Por isso dá para reiniciar o app, por exemplo depois de atualizar o código do 
 | `preload.js` | Ponte segura (`contextIsolation` + `sandbox`) entre a interface e o processo principal |
 | `pty-host.js` | Segura os terminais num processo separado (sobrevive ao reiniciar o app) |
 | `mcp-server.js` | Servidor MCP (`listar_projetos`, `listar_prompts`, `adicionar_prompts`) usado pelo Claude Code / Codex |
-| `fila/` | Fila de tarefas paralelas e quadro de agentes: `estados.js` (regras, sem efeitos, incluindo agentes, listas e mover/chamar), `store.js` (gravação), `bloqueios.js`, `worktree.js` (Git) e `orquestrador.js` |
-| `renderer/fila.js` | Interface do quadro de agentes e da fila (listas, cartões, testes de interface, revisão) |
+| `fila/` | Fila de tarefas paralelas e quadro de agentes: `estados.js` (regras, sem efeitos, incluindo agentes, listas, mover/chamar e o fluxo automático entre agentes), `store.js` (gravação), `bloqueios.js`, `worktree.js` (Git) e `orquestrador.js` |
+| `renderer/fila.js` | Interface do quadro de agentes e da fila (listas, cartões, fluxo automático, testes de interface, revisão) |
 | `test/` | Testes dos avisos das sessões, da escolha de modelo/esforço e da fila, esta com repositórios Git temporários (`npm test`) |
 | `launcher.js` | Repassa o prompt intacto quando abre no Windows Terminal |
 | `renderer/` | Interface (HTML/CSS/JS + xterm.js) |

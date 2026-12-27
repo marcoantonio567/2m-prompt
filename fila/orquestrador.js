@@ -72,7 +72,9 @@ function criarOrquestrador(opts) {
       const ocupados = new Set();
       for (let volta = 0; volta < 30; volta++) {
         const acoes = F.planejar(store.estado, { bloqueiosOcupados: [...ocupados] })
-          .filter(a => !feitos.has(chave(a)));
+          .filter(a => !feitos.has(chave(a)))
+          // o fluxo não segue enquanto os conflitos do cartão estão sendo conferidos
+          .filter(a => !(a.etapaId && a.tipo !== 'parar_fluxo' && verificando.has(a.tarefaId)));
         if (!acoes.length) break;
         for (const a of acoes) {
           feitos.add(chave(a));
@@ -106,7 +108,43 @@ function criarOrquestrador(opts) {
         break;
       case 'parar_execucao': encerrarExecucao(a.execucaoId, 'cancelada', a.motivo); break;
       case 'fim_testes': fimTestes(a.tarefaId, a.passou); break;
+      // fluxo automático entre agentes (decidido por F.decidirFluxo)
+      case 'parar_fluxo': aplicar(e => F.pararFluxo(e, a.tarefaId, a)); break;
+      case 'fim_fluxo': aplicar(e => F.fimFluxo(e, a.tarefaId, a.etapaId)); break;
+      case 'testar_fluxo': testarFluxo(a.tarefaId, a.etapaId); break;
+      case 'avancar_fluxo': aplicar(e => F.avancarFluxo(e, a.tarefaId, a.etapaId)); break;
     }
+  }
+
+  // ------------------------------------------------------------------ fluxo automático
+  const testesFluxo = new Set(); // cartões com testes do fluxo sendo preparados (não pedir duas vezes)
+  function testarFluxo(id, etapaId) {
+    if (testesFluxo.has(id)) return;
+    testesFluxo.add(id);
+    rodarTestes(id, {})
+      .catch(err => { if (tarefa(id)) aplicar(e => F.pararFluxo(e, id, { etapaId, causa: 'falha', motivo: 'os testes da etapa não começaram: ' + err.message })); })
+      .finally(() => { testesFluxo.delete(id); ciclo(); });
+  }
+
+  // a etapa faz parte de um fluxo? (o agente passa para alguém ou foi chamado pelo fluxo)
+  const emFluxo = (t, e) => !!e && (e.automatico || !!F.conexaoDe(store.estado, t.projectId, e.agenteId));
+
+  // o agente escreve o resultado da etapa na tela: CODIGO:OK / CODIGO:FALHOU … / CODIGO:DUVIDA …
+  const telas = new Map(); // ptyId -> fim recente da saída do agente
+  function lerResultado(ptyId, m, d) {
+    const t = tarefa(m.tarefaId);
+    const e = t && F.etapaAtual(t);
+    if (!e || e.id !== m.etapaId || e.desfecho) { telas.delete(ptyId); return; }
+    const txt = ((telas.get(ptyId) || '') + d).slice(-6000);
+    telas.set(ptyId, txt);
+    let novas = 0;
+    for (const mk of F.acharMarcas(txt, e.codigo)) {
+      const atual = F.etapaAtual(tarefa(m.tarefaId));
+      if (atual?.id !== e.id || (atual.marcas || []).includes(`${mk.resultado}|${mk.resumo}`)) continue;
+      aplicar(s => F.registrarResultado(s, m.tarefaId, e.id, mk));
+      novas++;
+    }
+    if (novas) ciclo();
   }
 
   // ------------------------------------------------------------------ tarefas: preparar e abrir o agente
@@ -189,24 +227,42 @@ function criarOrquestrador(opts) {
   }
 
   async function abrirAgente(id, { continuar }) {
-    const t = exigir(id);
+    let t = exigir(id);
     const proj = projeto(t.projectId);
     if (!proj) throw new Error('O projeto desta tarefa não existe mais no app.');
     const wt = t.worktree;
     // agente do quadro: as instruções dele e quem já trabalhou antes nesta pasta
     const papel = t.agenteColuna ? F.acharAgente(store.estado, t.projectId, t.agenteColuna) : null;
+    // etapa atual: a sessão nova é dela. Começar a conversa do zero ganha um código novo (o de antes
+    // pode estar na tela antiga); continuar a conversa mantém o código que o agente já conhece.
+    let etapa = papel ? F.etapaAtual(t) : null;
+    if (etapa && etapa.agenteId !== papel.id) etapa = null;
+    if (etapa && !etapa.desfecho) {
+      const renovar = !continuar && (etapa.sessoes || []).length > 0;
+      aplicar(e => F.atualizarTarefa(e, id, {
+        fluxoParada: null,
+        trabalhos: (tarefa(id).trabalhos || []).map(x => (x.id === etapa.id ? { ...x, resultado: null, resumo: '', resultadoEm: null, resultadoPor: null,
+          ...(renovar ? { codigo: F.novoCodigo(), marcas: [] } : {}) } : x)),
+      }));
+      t = tarefa(id);
+      etapa = F.etapaAtual(t);
+    }
     const anteriores = [];
     for (const x of (t.trabalhos || []).slice(0, -1)) if (anteriores[anteriores.length - 1] !== x.nome) anteriores.push(x.nome);
-    const cmd = comandoAgente(t, proj, { pasta: wt.pasta, branch: wt.branch, baseTxt: wt.baseRef || wt.baseSha.slice(0, 7), continuar, papel, anteriores });
+    const con = etapa ? F.conexaoDe(store.estado, t.projectId, etapa.agenteId) : null;
+    const infoEtapa = etapa ? { codigo: etapa.codigo, automatico: !!etapa.automatico,
+      proximo: con ? F.acharAgente(store.estado, t.projectId, con.para)?.nome || null : null, testes: !!con?.testes } : null;
+    const cmd = comandoAgente(t, proj, { pasta: wt.pasta, branch: wt.branch, baseTxt: wt.baseRef || wt.baseSha.slice(0, 7), continuar, papel, anteriores, etapa: infoEtapa });
     const curto = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
-    const titulo = papel ? `⇶ #${t.numero} ${papel.icone} ${curto(papel.nome, 18)}` : `⇶ #${t.numero} ${curto(t.titulo, 24)}`;
+    const titulo = papel ? `⇶ #${t.numero}${etapa?.automatico ? ' ⛓' : ''} ${papel.icone} ${curto(papel.nome, 18)}` : `⇶ #${t.numero} ${curto(t.titulo, 24)}`;
     const meta = { projectId: t.projectId, kind: t.agente, title: titulo, model: t.modelo, effort: t.esforco, taskId: t.id,
-      agenteNome: papel?.nome || '', worktree: { pasta: wt.pasta, branch: wt.branch } };
+      agenteNome: papel?.nome || '', etapaId: etapa?.id || null, worktree: { pasta: wt.pasta, branch: wt.branch } };
     criando++;
     let r;
     try { r = await pty.criar({ file: cmd.file, args: cmd.args, cwd: wt.pasta, env: cmd.env, meta }); }
     finally { criando--; }
-    porPty.set(r.id, { tipo: 'agente', tarefaId: id });
+    porPty.set(r.id, { tipo: 'agente', tarefaId: id, etapaId: etapa?.id || null });
+    if (etapa) aplicar(e => F.ligarSessaoEtapa(e, id, etapa.id, r.id));
     const de = tarefa(id)?.estado;
     if (de === 'preparando' || TAREFA_REABRE.includes(de)) {
       aplicar(e => F.transicionar(e, id, 'agente', { confirmado: true, motivo: continuar ? 'continuando a conversa' : '', patch: { sessao: { ptyId: r.id, pid: r.pid } } }));
@@ -332,13 +388,19 @@ function criarOrquestrador(opts) {
 
   function fimTestes(id, passou) {
     aplicar(e => F.transicionar(e, id, passou ? 'aguardando_revisao' : 'testes_falharam', { motivo: passou ? 'testes obrigatórios passaram' : 'algum teste obrigatório falhou' }));
+    // o fluxo tinha parado porque os testes falharam e agora eles passaram: segue sozinho
+    if (passou && tarefa(id)?.fluxoParada?.causa === 'testes') aplicar(e => F.atualizarTarefa(e, id, { fluxoParada: null }));
     if (passou) verificarConflitos(id).catch(() => {});
   }
 
   // ------------------------------------------------------------------ eventos do pty-host
   function aoDados(ptyId, d) {
     const m = porPty.get(ptyId);
-    if (m) { if (m.tipo === 'teste') { try { store.anexarLog(m.tarefaId, m.execId, d); } catch {} } return; }
+    if (m) {
+      if (m.tipo === 'teste') { try { store.anexarLog(m.tarefaId, m.execId, d); } catch {} }
+      else if (m.etapaId) lerResultado(ptyId, m, d);
+      return;
+    }
     if (criando <= 0) return;
     const p = pendentes.get(ptyId) || { dados: [], tamanho: 0, saida: null };
     if (p.tamanho < MAX_PENDENTE) { p.dados.push(d); p.tamanho += d.length; }
@@ -351,10 +413,17 @@ function criarOrquestrador(opts) {
       return;
     }
     porPty.delete(ptyId);
+    telas.delete(ptyId);
     if (m.tipo === 'teste') { terminouTeste(m.execId, codigo).catch(e => aviso(e.message)); return; }
     const t = tarefa(m.tarefaId);
     if (t && t.sessao?.ptyId === ptyId && ['agente', 'esperando_voce'].includes(t.estado)) {
       aplicar(e => F.transicionar(e, t.id, 'agente_terminou', { motivo: `a sessão do agente foi encerrada (código ${codigo})` }));
+      // encerramento não é sucesso: só segue se o agente disse OK antes e a sessão saiu sem erro
+      const e = F.etapaAtual(tarefa(t.id));
+      if (e && e.id === m.etapaId && !e.desfecho && emFluxo(t, e) && !(e.resultado === 'ok' && codigo === 0)) {
+        aplicar(s => F.pararFluxo(s, t.id, { etapaId: e.id, causa: 'falha',
+          motivo: `a sessão de ${e.nome} foi encerrada (código ${codigo})${e.resultado === 'ok' ? '' : ' sem informar o resultado da etapa'}` }));
+      }
       verificarConflitos(t.id).catch(() => {});
     }
   }
@@ -368,9 +437,11 @@ function criarOrquestrador(opts) {
   }
 
   // a interface percebeu, pela tela do terminal, o que o agente está fazendo
-  function atividade(id, tipo) {
+  // ptyId: a aba que percebeu. Abas antigas do mesmo cartão (etapas anteriores) não mudam o estado.
+  function atividade(id, tipo, ptyId) {
     const t = tarefa(id);
     if (!t) return;
+    if (ptyId != null && t.sessao && t.sessao.ptyId !== ptyId) return;
     if (tipo === 'trabalhando' && ['esperando_voce', 'agente_terminou', 'testes_falharam', 'aguardando_revisao'].includes(t.estado)) {
       aplicar(e => F.transicionar(e, id, 'agente', { motivo: 'o agente voltou a trabalhar' }));
     } else if (tipo === 'esperando' && t.estado === 'agente') {
@@ -379,12 +450,20 @@ function criarOrquestrador(opts) {
       aplicar(e => F.transicionar(e, id, 'agente_terminou', { motivo: 'o agente parou de trabalhar' }));
       verificarConflitos(id).catch(() => {});
     }
+    ciclo();
   }
 
   // ------------------------------------------------------------------ conflitos
   // Compara os arquivos da tarefa com: outras tarefas do projeto, alterações locais do projeto
   // principal e commits novos na branch base. Sobreposição: simula a mesclagem do arquivo.
+  // enquanto confere os conflitos, o fluxo automático do cartão espera (um conflito vira decisão sua)
+  const verificando = new Set();
   async function verificarConflitos(id) {
+    verificando.add(id);
+    try { return await verificarConflitosJa(id); }
+    finally { verificando.delete(id); ciclo(); }
+  }
+  async function verificarConflitosJa(id) {
     const t = exigir(id);
     if (!t.worktree || !(await W.existe(t.worktree.pasta))) return [];
     const { pasta, baseSha, baseRef } = t.worktree;
@@ -495,7 +574,7 @@ function criarOrquestrador(opts) {
 
     agenteTerminou: (id) => { const t = exigir(id); if (['agente', 'esperando_voce'].includes(t.estado)) atividade(id, 'terminou'); },
     agenteTrabalhando: (id) => aplicar(e => F.transicionar(e, id, 'agente', { motivo: 'marcado por você: o agente ainda está trabalhando' })).tarefa,
-    atividade: (id, tipo) => atividade(id, tipo),
+    atividade: (id, tipo, ptyId) => atividade(id, tipo, ptyId),
 
     rodarTestes: (id) => rodarTestes(id, { confirmado: ['parada', 'interrompida', 'erro'].includes(tarefa(id)?.estado) }),
     liberarExecucao: (execId) => { aplicar(e => F.transicionarExecucao(e, execId, 'na_fila', { confirmado: true, motivo: 'área de trabalho liberada por você' })); ciclo(); },
@@ -508,6 +587,24 @@ function criarOrquestrador(opts) {
       return F.agentesDoProjeto(store.estado, projectId);
     },
     mover: (id, coluna) => aplicar(e => F.moverTarefa(e, id, String(coluna))).tarefa,
+
+    // ---------------- fluxo automático entre agentes
+    // dados: { conexoes: [{ de, para, testes }], pausado }
+    definirFluxo: (projectId, dados) => { const r = aplicar(e => F.definirFluxo(e, projectId, dados || {})); ciclo(); return r.fluxo; },
+    pausarFluxo: (projectId, sim) => { const r = aplicar(e => F.definirFluxo(e, projectId, { pausado: !!sim })); ciclo(); return r.fluxo; },
+    pausarFluxoCartao: (id, sim) => { const r = aplicar(e => F.pausarFluxoCartao(e, id, !!sim)); ciclo(); return r.tarefa; },
+    // você confere e diz que a etapa atual deu certo (o agente não escreveu o código, ou a sessão caiu depois do trabalho feito)
+    confirmarEtapa: (id) => {
+      const t = exigir(id);
+      const e = F.etapaAtual(t);
+      if (!e || e.desfecho) throw new F.ErroFila('Este cartão não tem uma etapa em aberto.');
+      if (t.estado === 'testes_falharam') throw new F.ErroFila('Os testes falharam: rode de novo, chame um agente para corrigir ou mova o cartão à mão.');
+      if (['agente', 'esperando_voce'].includes(t.estado)) atividade(id, 'terminou');
+      else if (['parada', 'interrompida', 'erro'].includes(t.estado)) aplicar(s => F.transicionar(s, id, 'agente_terminou', { confirmado: true, motivo: 'você confirmou que a etapa terminou' }));
+      aplicar(s => F.registrarResultado(s, id, e.id, { resultado: 'ok', resumo: 'confirmado por você' }, { por: 'voce' }));
+      ciclo();
+      return tarefa(id);
+    },
 
     // chama o agente da lista em que o cartão está. Sem worktree: entra na fila (o planejador cria a
     // worktree e abre o agente, respeitando o limite e as dependências). Com worktree: abre uma sessão
@@ -637,7 +734,13 @@ function criarOrquestrador(opts) {
     }
     // reata o que continua rodando
     for (const t of store.estado.tarefas) {
-      if (['agente', 'esperando_voce'].includes(t.estado) && t.sessao) porPty.set(t.sessao.ptyId, { tipo: 'agente', tarefaId: t.id });
+      if (!['agente', 'esperando_voce'].includes(t.estado) || !t.sessao) continue;
+      const e = F.etapaAtual(t);
+      const m = { tipo: 'agente', tarefaId: t.id, etapaId: e && e.ptyId === t.sessao.ptyId ? e.id : null };
+      porPty.set(t.sessao.ptyId, m);
+      // o resultado pode ter sido escrito enquanto o app estava fechado
+      const s = sessoes.find(x => x.id === t.sessao.ptyId);
+      if (m.etapaId && s?.buf) lerResultado(t.sessao.ptyId, m, s.buf);
     }
     for (const e of store.estado.execucoes) {
       if (e.estado !== 'executando' || !e.sessao) continue;

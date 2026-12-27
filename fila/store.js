@@ -21,6 +21,7 @@ function validar(estado) {
     config: { ...CONFIG_PADRAO, ...(estado.config || {}) },
     testesPorProjeto: estado.testesPorProjeto || {},
     agentesPorProjeto: estado.agentesPorProjeto || {},
+    fluxosPorProjeto: estado.fluxosPorProjeto || {},
   };
 }
 

@@ -1463,7 +1463,7 @@ function settleActivity(s, asking) {
 
 // sessão de uma tarefa da fila: conta para a fila o que o agente está fazendo
 function filaAtividade(s, tipo) {
-  if (s.taskId && s.alive) api.fila.atividade(s.taskId, tipo).catch(() => {});
+  if (s.taskId && s.alive) api.fila.atividade(s.taskId, tipo, s.id).catch(() => {});
 }
 
 function fmtDur(ms) {

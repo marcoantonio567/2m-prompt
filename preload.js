@@ -73,7 +73,7 @@ contextBridge.exposeInMainWorld('api', {
   fila: {
     iniciar: () => ipcRenderer.invoke('fila:iniciar'),
     cmd: (nome, ...args) => ipcRenderer.invoke('fila:cmd', nome, ...args),
-    atividade: (taskId, tipo) => ipcRenderer.invoke('fila:cmd', 'atividade', taskId, tipo),
+    atividade: (taskId, tipo, ptyId) => ipcRenderer.invoke('fila:cmd', 'atividade', taskId, tipo, ptyId),
     onMudou: (cb) => ipcRenderer.on('fila:mudou', () => cb()),
     onSessao: (cb) => ipcRenderer.on('fila:sessao', (_e, info) => cb(info)),
   },

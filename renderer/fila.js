@@ -123,10 +123,14 @@ window.Fila = (() => {
     const cab = h('div', { class: 'fila-head' },
       h('div', { class: 'fila-title' },
         h('h1', null, noQuadro ? '⇶ Quadro de agentes' : '⇶ Fila de tarefas'),
-        h('div', { class: 'fila-sub' }, todos ? 'todos os projetos' : proj.name, dados?.pausada ? h('span', { class: 'fila-pausada' }, ' · ⏸ pausada') : null)),
+        h('div', { class: 'fila-sub' }, todos ? 'todos os projetos' : proj.name, dados?.pausada ? h('span', { class: 'fila-pausada' }, ' · ⏸ pausada') : null,
+          noQuadro && fluxoDe(proj.id).pausado ? h('span', { class: 'fila-pausada', title: 'Os cartões não passam sozinhos para o próximo agente até você retomar' }, ' · ⛓ fluxo pausado') : null)),
       h('div', { class: 'proj-actions' },
         h('button', { class: 'small', title: 'Voltar para os prompts', onclick: () => alternar(false) }, '← Prompts'),
         noQuadro ? h('button', { class: 'small', title: 'Criar uma lista nova: um agente com instruções próprias', onclick: () => agenteDialog(proj, null) }, '＋ Agente') : null,
+        noQuadro && agentesDe(proj.id).length > 1 ? h('button', { class: 'small' + (fluxoDe(proj.id).conexoes.length ? ' kb-fluxo-on' : ''),
+          title: 'Fluxo automático: ligar os agentes (ex.: Programador → Testador → Revisor) para o cartão passar sozinho de um para o outro',
+          onclick: () => fluxoDialog(proj) }, fluxoDe(proj.id).pausado ? '⛓ Fluxo ⏸' : '⛓ Fluxo') : null,
         h('button', { class: 'primary small', onclick: () => (noQuadro ? novaTarefa({ quadro: true, coluna: 'entrada' }) : novaTarefa({})) }, noQuadro ? '＋ Cartão' : '＋ Tarefa'))
     );
     const barra = h('div', { class: 'fila-bar' },
@@ -282,7 +286,8 @@ window.Fila = (() => {
             h('span', { class: 'kb-ico' }, c.icone), h('b', { title: c.nome }, c.nome), h('span', { class: 'count' }, lista.length),
             h('span', { class: 'spacer' }),
             ag ? h('button', { class: 'small ghost kb-menu', title: 'Opções deste agente', onclick: (e) => menuAgente(e, proj, ag) }, '⋯') : null),
-          h('div', { class: 'kb-col-sub', title: ag ? (ag.instrucoes || 'Sem instruções: o agente recebe só o texto do cartão.') : '' }, ag ? descAgente(ag) : c.sub)),
+          h('div', { class: 'kb-col-sub', title: ag ? (ag.instrucoes || 'Sem instruções: o agente recebe só o texto do cartão.') : '' }, ag ? descAgente(ag) : c.sub),
+          ag ? linhaFluxo(proj, ag) : null),
         h('ul', { class: 'kb-cards' }, lista.length ? lista.map(t => cardQuadro(t, ag, proj))
           : h('li', { class: 'kb-vazio' }, c.id === 'concluido' ? 'Cartões aprovados na revisão aparecem aqui.' : ag ? 'Arraste um cartão para cá para este agente trabalhar nele.' : 'Crie um cartão com o que precisa ser feito.')),
         c.id !== 'concluido' ? h('button', { class: 'kb-novo', onclick: () => novaTarefa({ quadro: true, coluna: c.id }) }, '＋ Cartão') : null);
@@ -297,14 +302,15 @@ window.Fila = (() => {
       h('b', null, 'Este projeto ainda não tem agentes.'),
       h('div', { class: 'muted' }, 'Cada lista do quadro é um agente: você diz o que ele faz e como se comporta. Os cartões passam de um agente para o outro, sempre na mesma worktree Git do cartão, sem mexer na pasta do projeto.'),
       h('div', { class: 'fila-opcoes' },
-        h('button', { class: 'small primary', onclick: () => salvarAgentes(proj, MODELOS_AGENTE.slice(0, 3)) }, '✨ Começar com Programador, Testador e Revisor'),
+        h('button', { class: 'small primary', onclick: () => comecarEmFluxo(proj), title: 'Cria os três agentes e liga um ao outro: cada cartão passa sozinho de um para o próximo quando a etapa termina com sucesso' }, '✨ Começar com Programador → Testador → Revisor em fluxo'),
+        h('button', { class: 'small', onclick: () => salvarAgentes(proj, MODELOS_AGENTE.slice(0, 3)) }, 'Só criar os três, sem fluxo'),
         h('button', { class: 'small', onclick: () => agenteDialog(proj, null) }, '＋ Criar agente'),
         outrosComAgentes(proj).length ? h('button', { class: 'small', onclick: (e) => copiarDeMenu(e, proj) }, '⧉ Copiar de outro projeto') : null)) : null;
 
     return h('div', { class: 'kb-wrap' }, intro,
       h('div', { class: 'kb' },
         coluna({ id: 'entrada', nome: 'Entrada', icone: '📥', sub: 'O que fazer. Arraste para um agente.' }, por.get('entrada').sort(ordem)),
-        ags.map(a => coluna({ id: a.id, nome: a.nome, icone: a.icone }, por.get(a.id).sort(ordem), a)),
+        ags.map((a, i) => [coluna({ id: a.id, nome: a.nome, icone: a.icone }, por.get(a.id).sort(ordem), a), setaFluxo(proj, a, ags[i + 1])]),
         coluna({ id: 'concluido', nome: 'Concluído', icone: '✓', sub: 'Aprovados por você na revisão' }, concluidos.slice(0, 30)),
         h('div', { class: 'kb-add' }, h('button', { onclick: () => agenteDialog(proj, null), title: 'Nova lista: um agente com instruções próprias' }, '＋ Agente'))));
   }
@@ -327,6 +333,10 @@ window.Fila = (() => {
     const status = e === 'rascunho' ? (ag ? 'Pronto para chamar' : 'A fazer') : RT(e);
     const cor = e === 'rascunho' ? 'neutro' : (COR[e] || 'neutro');
     const quemTrabalha = (ocupada || naFila) && t.agenteColuna ? agentesDe(t.projectId).find(a => a.id === t.agenteColuna) : null;
+    const et = etapaAtual(t);
+    const noFluxo = !FINAIS.includes(e) && emFluxo(t, et);
+    const con = et && !et.desfecho ? conexaoDe(t.projectId, et.agenteId) : null;
+    const prox = con ? agentesDe(t.projectId).find(a => a.id === con.para) : null;
 
     const acoes = [];
     if (ag && !ocupada && !naFila && !FINAIS.includes(e) && e !== 'conflito') {
@@ -350,10 +360,11 @@ window.Fila = (() => {
     },
       h('div', { class: 'card-top' }, h('span', { class: 'fila-num' }, '#' + t.numero), h('span', { class: 'card-title', title: t.titulo }, t.titulo)),
       h('div', { class: 'kb-linha' }, h('span', { class: `fila-pill c-${cor}` }, quemTrabalha && quemTrabalha.id !== ag?.id ? `${status} · ${quemTrabalha.nome}` : status), localChip(t),
-        t.efeitosExternos ? h('span', { class: 'kb-ext', title: 'Tem efeitos externos: pede confirmação a cada execução' }, '⚠') : null),
-      (t.trabalhos || []).length ? h('div', { class: 'kb-trilha', title: 'Agentes que já trabalharam neste cartão, em ordem' },
-        (t.trabalhos || []).filter((x, i, l) => !i || l[i - 1].nome !== x.nome).slice(-5).map(x => x.nome).join(' → ')) : null,
+        t.efeitosExternos ? h('span', { class: 'kb-ext', title: 'Tem efeitos externos: pede confirmação a cada execução' }, '⚠') : null,
+        noFluxo && prox && !t.fluxoParada ? h('span', { class: 'kb-prox', title: `Fluxo automático: quando ${et.nome} terminar com sucesso${con.testes && temTestes(t.projectId) ? ' e os testes passarem' : ''}, o cartão passa para ${prox.nome}` }, `⛓ → ${prox.icone} ${prox.nome}`) : null),
+      trilha(t),
       t.motivo && !['rascunho', 'na_fila'].includes(e) ? h('div', { class: 'fila-motivo' }, t.motivo) : null,
+      noFluxo ? blocoFluxo(t, et, prox, btn) : null,
       blocosAtencao(t, btn),
       chipsTestes(t),
       h('div', { class: 'card-actions kb-acoes' }, acoes));
@@ -408,10 +419,193 @@ window.Fila = (() => {
       t.sessao ? { label: '⌨  Ir para a sessão do agente', action: () => irParaSessao(t) } : null,
       temWt ? { label: '📂  Abrir a pasta da worktree', action: () => api.openFolder(t.worktree.pasta) } : null,
       ['parada', 'interrompida', 'erro'].includes(e) ? { label: '↻  Repetir…', action: () => repetirMenu(falso, t) } : null,
+      !FINAIS.includes(e) && emFluxo(t) ? (t.fluxoPausado
+        ? { label: '▶  Retomar o fluxo automático deste cartão', action: () => cmd('pausarFluxoCartao', t.id, false).catch(() => {}) }
+        : { label: '⏸  Pausar o fluxo automático deste cartão', action: () => cmd('pausarFluxoCartao', t.id, true).catch(() => {}) }) : null,
       { label: '📜  Histórico', action: () => historico(t) },
       FINAIS.includes(e) && temWt ? { label: '🗑  Remover a worktree (a branch fica)', action: () => removerWorktree(t) } : null,
       !FINAIS.includes(e) ? { label: '✕  Cancelar o cartão', danger: true, action: () => cancelar(t) } : null,
     ].filter(Boolean));
+  }
+
+  // ---------------- fluxo automático entre agentes
+  // Cada agente pode passar o cartão para um próximo. Quando a etapa dele termina com sucesso (ele escreve o
+  // código da etapa com :OK e para; se a conexão pedir, os testes passam), o cartão vai sozinho para o próximo
+  // e entra na fila. Falha, dúvida, silêncio, interrupção ou testes falhando param o fluxo com o motivo.
+  const fluxoDe = (pid) => { const f = (dados?.fluxosPorProjeto || {})[pid] || {}; return { conexoes: f.conexoes || [], pausado: !!f.pausado }; };
+  const conexaoDe = (pid, agId) => fluxoDe(pid).conexoes.find(c => c.de === agId) || null;
+  const etapaAtual = (t) => { const e = (t.trabalhos || []).at(-1); return e && e.id ? e : null; };
+  const emFluxo = (t, e = etapaAtual(t)) => !!e && !e.desfecho && (!!e.automatico || !!conexaoDe(t.projectId, e.agenteId));
+  const temTestes = (pid) => ((dados?.testesPorProjeto || {})[pid] || []).length > 0;
+  const MARCA_ETAPA = { ok: '✓', falhou: '✕', duvida: '?' };
+
+  // no cabeçalho da lista: para quem este agente passa o cartão
+  function linhaFluxo(proj, ag) {
+    const con = conexaoDe(proj.id, ag.id);
+    const recebe = fluxoDe(proj.id).conexoes.some(c => c.para === ag.id);
+    if (!con && !recebe) return null;
+    const prox = con && agentesDe(proj.id).find(a => a.id === con.para);
+    return h('div', { class: 'kb-col-fluxo', title: 'Fluxo automático (clique para editar as conexões)', onclick: () => fluxoDialog(proj) },
+      prox ? `⛓ passa para ${prox.icone} ${prox.nome}${con.testes && temTestes(proj.id) ? ' · 🧪 testes antes' : ''}` : '⛓ fim do fluxo: depois, a sua revisão');
+  }
+  // seta entre duas listas vizinhas ligadas no fluxo
+  function setaFluxo(proj, a, b) {
+    const con = b && conexaoDe(proj.id, a.id);
+    if (!con || con.para !== b.id) return null;
+    return h('div', { class: 'kb-seta' + (fluxoDe(proj.id).pausado ? ' pausado' : ''), title: `${a.nome} passa o cartão para ${b.nome}${con.testes && temTestes(proj.id) ? ', depois de os testes passarem' : ''}${fluxoDe(proj.id).pausado ? ' (fluxo pausado)' : ''}`,
+      onclick: () => fluxoDialog(proj) }, '➜');
+  }
+
+  // os agentes que já trabalharam no cartão, com o resultado de cada etapa
+  function trilha(t) {
+    const etapas = (t.trabalhos || []).slice(-6);
+    if (!etapas.length) return null;
+    return h('div', { class: 'kb-trilha', title: 'Etapas deste cartão, em ordem (passe o mouse em cada uma). ⛓ = aberta pelo fluxo automático' },
+      etapas.map((x, i) => [i ? h('span', { class: 'kb-trilha-seta' }, ' → ') : null,
+        h('span', { class: 'kb-etapa r-' + (x.resultado || (x.desfecho ? 'fim' : 'aberta')), title: descEtapa(x) },
+          (x.automatico ? '⛓' : '') + (x.icone ? x.icone + ' ' : '') + x.nome + (x.resultado ? ' ' + MARCA_ETAPA[x.resultado] : x.desfecho ? '' : ' …'))]));
+  }
+  function descEtapa(x) {
+    const RES = { ok: 'OK', falhou: 'falhou', duvida: 'dúvida' };
+    const DES = { avancou: 'passou para o próximo', fim: 'fim do fluxo', movido: 'cartão movido à mão', substituida: 'outro agente foi chamado' };
+    return [`${x.nome}${x.automatico ? ' (aberta pelo fluxo)' : ''} · desde ${fmtDate(x.em)}`,
+      x.ptyId ? `sessão #${x.ptyId}${(x.sessoes || []).length > 1 ? ` (${x.sessoes.length} sessões)` : ''}` : 'ainda sem sessão',
+      x.codigo ? `código da etapa: ${x.codigo}` : null,
+      x.resultado ? `resultado: ${RES[x.resultado]}${x.resultadoPor === 'voce' ? ' (confirmado por você)' : ''}${x.resumo ? ' — ' + x.resumo : ''}` : 'resultado: ainda não informado',
+      x.desfecho ? `desfecho: ${DES[x.desfecho] || x.desfecho}` : null].filter(Boolean).join('\n');
+  }
+  function tabelaEtapas(t) {
+    const etapas = (t.trabalhos || []).filter(x => x.id);
+    if (!etapas.length) return null;
+    const RES = { ok: '✓ OK', falhou: '✕ falhou', duvida: '? dúvida' };
+    const DES = { avancou: '→ passou adiante', fim: '■ fim do fluxo', movido: 'movido à mão', substituida: 'substituída' };
+    return [h('div', { class: 'fila-sec' }, 'Etapas (agente, sessão e resultado)'),
+      h('table', { class: 'fila-hist' }, etapas.map((x, i) => h('tr', null,
+        h('td', null, `${i + 1}. ${x.icone || ''} ${x.nome}${x.automatico ? ' ⛓' : ''}`),
+        h('td', null, fmtDate(x.em), x.ptyId ? ` · sessão #${x.ptyId}` : ''),
+        h('td', null, x.resultado ? RES[x.resultado] + (x.resultadoPor === 'voce' ? ' (você)' : '') + (x.resumo ? ' — ' + x.resumo : '') : '—'),
+        h('td', null, DES[x.desfecho] || (x.desfecho ? x.desfecho : 'em aberto')))))];
+  }
+
+  // no cartão: o fluxo parou (motivo e o que dá para fazer) ou está pausado
+  function blocoFluxo(t, et, prox, btn) {
+    const fl = fluxoDe(t.projectId);
+    if (t.fluxoParada) {
+      const podeConfirmar = et && !et.desfecho && t.estado !== 'testes_falharam';
+      return h('div', { class: 'fila-decisao kb-fluxo-parado' },
+        h('div', null, '⛔ Fluxo parado: ', t.fluxoParada.motivo),
+        h('div', { class: 'fila-opcoes' },
+          podeConfirmar ? btn(prox ? `✓ Etapa OK: passar para ${prox.nome}` : '✓ Etapa OK', () => confirmarEtapa(t, et, prox), { primary: true, title: 'Você conferiu e a etapa deu certo: o fluxo segue' }) : null,
+          t.sessao ? btn('⌨ Sessão', () => irParaSessao(t), { title: 'Responder ao agente na sessão dele' }) : null,
+          btn('▶ Tentar seguir', () => cmd('pausarFluxoCartao', t.id, false).catch(() => {}), { title: 'Olhar de novo (ex.: depois de resolver um conflito ou rodar os testes); se o motivo continuar, o fluxo para outra vez' })));
+    }
+    if (t.fluxoPausado || fl.pausado) {
+      return h('div', { class: 'fila-motivo' }, t.fluxoPausado ? '⏸ Fluxo automático pausado neste cartão (⋯ → Retomar).' : '⏸ Fluxo automático pausado no projeto (⛓ Fluxo).');
+    }
+    return null;
+  }
+  async function confirmarEtapa(t, et, prox) {
+    const ok = await api.confirm({
+      message: `Confirmar que a etapa de ${et.nome} deu certo?`,
+      detail: (t.fluxoParada ? `O fluxo parou: ${t.fluxoParada.motivo}.\n\n` : '')
+        + (prox ? `O cartão passa para ${prox.nome}, que abre numa sessão nova na mesma worktree quando houver vaga.` : 'Esta é a última etapa: o cartão fica esperando a sua revisão.')
+        + ' Fica registrado no histórico que foi você quem confirmou.',
+      ok: 'Confirmar',
+    });
+    if (ok) cmd('confirmarEtapa', t.id).catch(() => {});
+  }
+
+  // cria Programador, Testador e Revisor e liga um ao outro
+  async function comecarEmFluxo(proj) {
+    if (!await salvarAgentes(proj, MODELOS_AGENTE.slice(0, 3))) return;
+    const ags = agentesDe(proj.id);
+    try { await api.fila.cmd('definirFluxo', proj.id, { conexoes: ags.slice(0, -1).map((a, i) => ({ de: a.id, para: ags[i + 1].id, testes: true })) }); }
+    catch (e) { toast(limpo(e), true, 8000); return; }
+    await atualizarJa();
+    toast('Fluxo criado: Programador → Testador → Revisor. Ponha um cartão no Programador e chame-o.', false, 7000);
+  }
+
+  // editar as conexões: para cada agente, para quem ele passa o cartão
+  function fluxoDialog(proj) {
+    const ags = agentesDe(proj.id);
+    const fl = fluxoDe(proj.id);
+    const testesDef = temTestes(proj.id);
+    const nome = (id) => { const a = ags.find(x => x.id === id); return a ? `${a.icone} ${a.nome}` : '?'; };
+    const linhas = ags.map(a => {
+      const c = fl.conexoes.find(x => x.de === a.id);
+      const sel = h('select', null, h('option', { value: '' }, '— ninguém (fim do fluxo)'),
+        ags.filter(b => b.id !== a.id).map(b => h('option', { value: b.id, selected: c?.para === b.id }, `${b.icone} ${b.nome}`)));
+      const testes = h('input', { type: 'checkbox', checked: c ? c.testes !== false : true });
+      const lbl = h('label', { class: 'check', title: testesDef ? 'Roda os testes do projeto (🧪 Testes) na worktree antes de passar; se falharem, o fluxo para' : 'O projeto ainda não tem testes definidos (🧪 Testes): nada a rodar' }, testes, '🧪 testes antes');
+      const el = h('div', { class: 'kb-fluxo-linha' }, h('span', { class: 'kb-fluxo-de' }, `${a.icone} ${a.nome}`), h('span', { class: 'muted' }, 'passa para'), sel, lbl);
+      el.ler = () => ({ de: a.id, para: sel.value, testes: testes.checked });
+      el.pintar = () => { testes.disabled = !sel.value; lbl.classList.toggle('muted', !sel.value); };
+      el.definir = (para) => { sel.value = para || ''; };
+      sel.addEventListener('change', desenhar); testes.addEventListener('change', desenhar);
+      return el;
+    });
+    const pausado = h('input', { type: 'checkbox', checked: fl.pausado });
+    const previa = h('div', { class: 'kb-fluxo-previa' });
+    const erro = h('div', { class: 'fila-aviso err hidden' });
+    const salvarBtn = h('button', { class: 'primary' }, 'Salvar');
+    const ler = () => linhas.map(l => l.ler()).filter(c => c.para);
+    function desenhar() {
+      const cons = ler();
+      const prox = new Map(cons.map(c => [c.de, c]));
+      // ciclo: seguir a corrente volta para quem já passou
+      let ciclo = null;
+      for (const ini of prox.keys()) {
+        const visto = [ini];
+        let x = prox.get(ini)?.para;
+        while (x && !ciclo) { if (visto.includes(x)) ciclo = [...visto.slice(visto.indexOf(x)), x]; visto.push(x); x = prox.get(x)?.para; }
+        if (ciclo) break;
+      }
+      linhas.forEach(l => l.pintar());
+      previa.classList.toggle('hidden', !!ciclo);
+      erro.classList.toggle('hidden', !ciclo);
+      erro.textContent = ciclo ? `Isto forma um ciclo (${ciclo.map(nome).join(' → ')}): o cartão nunca sairia do fluxo. Escolha “fim do fluxo” em um deles.` : '';
+      salvarBtn.disabled = !!ciclo;
+      // prévia: cada corrente que começa num agente que ninguém alimenta
+      const recebem = new Set(cons.map(c => c.para));
+      const inicios = ags.filter(a => prox.has(a.id) && !recebem.has(a.id));
+      const correntes = ciclo ? [] : inicios.map(a => {
+        const passos = [h('span', { class: 'kb-fluxo-no' }, nome(a.id))];
+        let c = prox.get(a.id);
+        while (c) {
+          passos.push(h('span', { class: 'kb-fluxo-liga', title: c.testes && testesDef ? 'com os testes do projeto antes' : '' }, c.testes && testesDef ? ' ─🧪➜ ' : ' ──➜ '), h('span', { class: 'kb-fluxo-no' }, nome(c.para)));
+          c = prox.get(c.para);
+        }
+        passos.push(h('span', { class: 'kb-fluxo-liga' }, ' ──➜ '), h('span', { class: 'kb-fluxo-no fim' }, '🔍 sua revisão'));
+        return h('div', null, passos);
+      });
+      setKids(previa, correntes.length ? correntes : h('span', { class: 'muted' }, ciclo ? '' : 'Nenhuma conexão: cada agente só trabalha quando você chama (como antes).'));
+    }
+    salvarBtn.onclick = async () => {
+      try { await api.fila.cmd('definirFluxo', proj.id, { conexoes: ler(), pausado: pausado.checked }); }
+      catch (e) { toast(limpo(e), true, 9000); return; }
+      m.close(); await atualizarJa();
+      toast(ler().length ? (pausado.checked ? 'Fluxo salvo (pausado)' : 'Fluxo salvo') : 'Fluxo desligado');
+    };
+    const m = openModal({
+      title: `⛓ Fluxo automático · ${proj.name}`,
+      body: [
+        h('div', { class: 'hint', style: { marginTop: 0 } },
+          'Ligue os agentes para o cartão passar sozinho de um para o outro, na mesma worktree. Quando a etapa de um agente termina ',
+          h('b', null, 'com sucesso'), ' (ele escreve o código da etapa seguido de :OK e para de trabalhar; se marcado, os testes do projeto passam), o cartão vai para o próximo e entra na fila: ',
+          'a sessão nova começa quando houver vaga, respeitando o limite de agentes, as dependências e a pausa da fila.'),
+        previa,
+        h('div', { class: 'kb-fluxo-linhas' }, linhas),
+        h('div', { class: 'fila-opcoes', style: { marginTop: '8px' } },
+          h('button', { class: 'small', title: 'Cada lista passa para a da direita, na ordem do quadro', onclick: () => { linhas.forEach((l, i) => l.definir(ags[i + 1]?.id)); desenhar(); } }, '⇉ Ligar em sequência (ordem das listas)'),
+          h('button', { class: 'small', onclick: () => { linhas.forEach(l => l.definir('')); desenhar(); } }, 'Desligar tudo')),
+        erro,
+        h('label', { class: 'check', style: { marginTop: '10px' } }, pausado, 'Pausar o fluxo deste projeto (os cartões terminam a etapa atual e esperam você retomar)'),
+        h('div', { class: 'fila-nota' }, 'O fluxo para e mostra o motivo no cartão quando o agente informa falha ou dúvida, para sem informar o resultado, a sessão cai, o app reinicia no meio, os testes falham ou aparece um conflito. ',
+          'Nunca faz commit, merge, push nem publica nada, e não conclui o cartão: a aprovação final é sempre sua, na revisão.'),
+      ],
+      foot: [h('span', { class: 'spacer' }), h('button', { onclick: () => m.close() }, 'Cancelar'), salvarBtn],
+    });
+    desenhar();
   }
 
   // ---------------- agentes (listas)
@@ -606,6 +800,7 @@ window.Fila = (() => {
         t.worktree ? h('div', { class: 'hint' }, `Worktree: ${t.worktree.pasta} · branch ${t.worktree.branch} · base ${(t.worktree.baseRef || '')} ${t.worktree.baseSha.slice(0, 7)}${t.worktree.removidaEm ? ' · removida' : ''}`) : null,
         (t.worktreesAnteriores || []).length ? h('div', { class: 'hint' }, 'Worktrees anteriores (guardadas): ', t.worktreesAnteriores.map(w => `${w.branch} em ${w.pasta}`).join('; ')) : null,
         (t.avisos || []).length ? h('div', { class: 'fila-motivo' }, t.avisos.join(' ')) : null,
+        tabelaEtapas(t),
         h('table', { class: 'fila-hist' }, linhas, extra),
       ],
       foot: [h('span', { class: 'spacer' }), h('button', { onclick: () => m.close() }, 'Fechar')],

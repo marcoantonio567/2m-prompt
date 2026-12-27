@@ -830,7 +830,27 @@ function codexSoLeitura(args) {
   return [...out, '--sandbox', 'read-only'];
 }
 
-function filaComandoAgente(t, proj, { pasta, branch, baseTxt, continuar, papel = null, anteriores = [] }) {
+// Fluxo automático do quadro: o agente diz como a etapa terminou escrevendo o código dela seguido do
+// resultado (ver acharMarcas em fila/estados.js). O texto nunca traz o código junto de ":OK", então o eco
+// do pedido no terminal não é confundido com a resposta.
+function filaTextoEtapa(etapa) {
+  if (!etapa?.codigo) return [];
+  return [
+    '',
+    'Resultado desta etapa (o 2M Prompt lê isto para decidir se o cartão segue no fluxo):',
+    `- quando terminar, escreva numa linha só o código ${etapa.codigo}, dois-pontos e o resultado:`,
+    '  OK se a etapa foi cumprida e verificada;',
+    '  FALHOU e o motivo, se não deu certo (testes falhando, critério não cumprido, erro, faltou algo);',
+    '  DUVIDA e a pergunta, se você precisa de uma decisão da pessoa para seguir.',
+    '- formato: CODIGO:FALHOU o login ainda aceita senha vazia',
+    '- escreva o código só no fim, uma vez; sem ele o fluxo para e espera a pessoa.',
+    etapa.proximo
+      ? `- com OK, o cartão passa automaticamente para: ${etapa.proximo}${etapa.testes ? ' (depois de os testes do projeto passarem)' : ''}.`
+      : '- esta é a última etapa do fluxo: depois dela, uma pessoa revisa e aprova.',
+  ];
+}
+
+function filaComandoAgente(t, proj, { pasta, branch, baseTxt, continuar, papel = null, anteriores = [], etapa = null }) {
   const Models = require('./renderer/models.js');
   const settings = (loadState() || {}).settings || {};
   const kind = t.agente === 'codex' ? 'codex' : 'claude';
@@ -866,6 +886,7 @@ function filaComandoAgente(t, proj, { pasta, branch, baseTxt, continuar, papel =
       '',
       'Tarefa:',
       t.prompt,
+      ...filaTextoEtapa(etapa),
     ].filter(x => x != null).join('\n');
     if (texto.length > 24000) colarDepois = texto;
     else args = kind === 'claude' ? [texto, ...args] : [...args, texto];
