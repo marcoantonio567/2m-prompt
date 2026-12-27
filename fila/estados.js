@@ -892,6 +892,77 @@ function decidirFluxo(estado, t) {
   return null;
 }
 
+// ------------------------------------------------------------ quadro: prompts ativos → Entrada
+// Leva de uma vez para o quadro os prompts ativos (status diferente de "usado") de um projeto.
+// - cada cartão nasce na "Entrada" como rascunho: nenhum agente começa sozinho; você revisa as
+//   dependências e chama quando quiser;
+// - o texto do cartão é o do prompt, sem mudar nada; o prompt em si (texto e status) não é tocado;
+// - não repete: prompt que já tem cartão no projeto (pelo id do prompt ou pelo mesmo texto) fica de
+//   fora, e dois prompts iguais no mesmo envio viram um cartão só. Cartões cancelados não contam.
+// Entrada: [{ id, projectId, title, body, status, agent, model, effort }] (os campos do prompt no app).
+const MAX_PROMPTS_ENVIO = 500;
+const chaveTexto = (s) => String(s ?? '').replace(/\r\n?/g, '\n').trim();
+const resumoCartao = (estado, t) => ({ id: t.id, numero: t.numero, titulo: t.titulo, estado: t.estado, coluna: colunaDe(estado, t) });
+
+function previaPromptsParaQuadro(estado, projectId, prompts) {
+  if (!projectId) throw new ErroFila('Projeto não informado.');
+  if (!Array.isArray(prompts)) throw new ErroFila('A lista de prompts é inválida.');
+  if (prompts.length > MAX_PROMPTS_ENVIO) throw new ErroFila(`No máximo ${MAX_PROMPTS_ENVIO} prompts de uma vez.`);
+  const porPrompt = new Map(), porTexto = new Map();
+  for (const t of estado.tarefas) {
+    if (t.projectId !== projectId || t.estado === 'cancelada') continue;
+    if (t.promptId && !porPrompt.has(t.promptId)) porPrompt.set(t.promptId, t);
+    const k = chaveTexto(t.prompt);
+    if (k && !porTexto.has(k)) porTexto.set(k, t);
+  }
+  const novos = [], repetidos = [], ignorados = [];
+  const noEnvio = new Map(), idsNoEnvio = new Map(); // texto / id -> prompt já escolhido neste envio
+  for (const x of prompts) {
+    const p = {
+      id: String(x?.id || ''),
+      titulo: String(x?.title || '').trim(),
+      texto: String(x?.body ?? ''),
+      status: String(x?.status || ''),
+      agente: x?.agent === 'codex' ? 'codex' : 'claude',
+      modelo: String(x?.model || ''), esforco: String(x?.effort || ''),
+    };
+    const k = chaveTexto(p.texto);
+    if (x?.projectId && x.projectId !== projectId) { ignorados.push({ prompt: p, motivo: 'é de outro projeto' }); continue; }
+    if (p.status === 'usado') { ignorados.push({ prompt: p, motivo: 'já foi usado' }); continue; }
+    if (!k) { ignorados.push({ prompt: p, motivo: 'o texto está vazio' }); continue; }
+    const t = (p.id && porPrompt.get(p.id)) || porTexto.get(k);
+    if (t) { repetidos.push({ prompt: p, cartao: resumoCartao(estado, t), motivo: p.id && t.promptId === p.id ? 'já tem cartão' : 'já tem cartão com o mesmo texto' }); continue; }
+    const igual = (p.id && idsNoEnvio.get(p.id)) || noEnvio.get(k);
+    if (igual) {
+      const motivo = p.id && igual.id === p.id ? 'aparece duas vezes neste envio' : `mesmo texto de “${igual.titulo || 'outro prompt'}” neste envio`;
+      repetidos.push({ prompt: p, cartao: null, motivo });
+      continue;
+    }
+    if (p.id) idsNoEnvio.set(p.id, p);
+    noEnvio.set(k, p);
+    novos.push(p);
+  }
+  return { novos, repetidos, ignorados };
+}
+
+// cria os cartões numa mudança só (grava uma vez); repetir a chamada não duplica nada
+function criarCartoesDePrompts(estado, projectId, prompts, { agora = agoraIso(), gerarId = novoId } = {}) {
+  const { novos, repetidos, ignorados } = previaPromptsParaQuadro(estado, projectId, prompts);
+  let novo = estado;
+  const criadas = [], eventos = [];
+  for (const p of novos) {
+    const r = criarTarefa(novo, {
+      projectId, promptId: p.id || null, titulo: p.titulo, prompt: p.texto,
+      agente: p.agente, modelo: p.modelo, esforco: p.esforco,
+      enfileirar: false, coluna: COLUNA_ENTRADA,
+    }, { agora, id: gerarId() });
+    novo = r.estado;
+    criadas.push(r.tarefa);
+    eventos.push({ ...r.evento, motivo: 'criada a partir de um prompt ativo (envio em lote para a Entrada)' });
+  }
+  return { estado: novo, criadas, repetidos, ignorados, eventos };
+}
+
 // ------------------------------------------------------------ nomes
 function slug(texto, max = 40) {
   const s = String(texto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
@@ -913,4 +984,5 @@ module.exports = {
   normalizarAgente, agentesDoProjeto, acharAgente, definirAgentes, colunaDe, nomeColuna, moverTarefa, chamarAgente,
   RESULTADO, DESFECHO, novoCodigo, novaEtapa, etapaAtual, fluxoDoProjeto, conexaoDe, cicloNoFluxo, definirFluxo,
   acharMarcas, registrarResultado, ligarSessaoEtapa, pararFluxo, pausarFluxoCartao, avancarFluxo, fimFluxo, decidirFluxo,
+  MAX_PROMPTS_ENVIO, previaPromptsParaQuadro, criarCartoesDePrompts,
 };

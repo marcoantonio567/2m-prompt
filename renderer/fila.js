@@ -40,6 +40,8 @@ window.Fila = (() => {
     api.fila.onMudou(() => atualizar());
     api.fila.onSessao(adotarSessao);
     $('#btn-fila').onclick = () => alternar();
+    const btnAtivos = $('#btn-ativos-quadro');
+    if (btnAtivos) btnAtivos.onclick = () => enviarPromptsAtivos();
     try { dados = await api.fila.iniciar(); erroInicio = null; }
     catch (e) { erroInicio = limpo(e); }
     render();
@@ -131,6 +133,7 @@ window.Fila = (() => {
         noQuadro && agentesDe(proj.id).length > 1 ? h('button', { class: 'small' + (fluxoDe(proj.id).conexoes.length ? ' kb-fluxo-on' : ''),
           title: 'Fluxo automático: ligar os agentes (ex.: Programador → Testador → Revisor) para o cartão passar sozinho de um para o outro',
           onclick: () => fluxoDialog(proj) }, fluxoDe(proj.id).pausado ? '⛓ Fluxo ⏸' : '⛓ Fluxo') : null,
+        noQuadro ? h('button', { class: 'small', title: 'Trazer de uma vez os prompts ativos (não usados) deste projeto para a Entrada, com prévia e sem duplicar cartões. Nenhum agente começa sozinho.', onclick: () => enviarPromptsAtivos(proj) }, '📥 Prompts ativos') : null,
         h('button', { class: 'primary small', onclick: () => (noQuadro ? novaTarefa({ quadro: true, coluna: 'entrada' }) : novaTarefa({})) }, noQuadro ? '＋ Cartão' : '＋ Tarefa'))
     );
     const barra = h('div', { class: 'fila-bar' },
@@ -1007,6 +1010,93 @@ window.Fila = (() => {
     setTimeout(() => (d.prompt ? titulo : texto).focus(), 30);
   }
 
+  // ------------------------------------------------------------------ prompts ativos → Entrada
+  // Leva de uma vez para a Entrada do quadro os prompts ativos (os que não estão como “Usado”) do projeto.
+  // Antes mostra a prévia: o que vira cartão e o que fica de fora por já ter cartão. Os cartões nascem
+  // parados (rascunho na Entrada): nenhum agente começa sozinho. O texto e o status dos prompts não mudam.
+  const promptParaEnvio = (p, proj) => ({ id: p.id, projectId: p.projectId, title: p.title, body: p.body, status: p.status,
+    agent: p.agent || proj.defaultAgent || 'claude', model: p.model || '', effort: p.effort || '' });
+  const umaLinha = (s, max = 140) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > max ? t.slice(0, max - 1) + '…' : t; };
+
+  async function enviarPromptsAtivos(proj = currentProject()) {
+    if (!proj) { toast('Escolha um projeto', true); return; }
+    if (!dados && !erroInicio) { try { dados = await api.fila.iniciar(); } catch (e) { erroInicio = limpo(e); } }
+    if (erroInicio) { toast('A fila não abriu: ' + erroInicio, true); return; }
+    const ativos = projectPrompts(proj.id).filter(p => p.status !== 'usado');
+    if (!ativos.length) { toast('Este projeto não tem prompts ativos: os que existem já estão como “Usado”.'); return; }
+    const envio = ativos.map(p => promptParaEnvio(p, proj));
+    let previa;
+    try { previa = await api.fila.cmd('previaPrompts', proj.id, envio); } catch (e) { toast(limpo(e), true, 9000); return; }
+    const original = new Map(ativos.map(p => [p.id, p]));
+    const porIdEnvio = new Map(envio.map(p => [p.id, p]));
+
+    const criarBtn = h('button', { class: 'primary' });
+    const checks = previa.novos.map(p => ({ p, el: h('input', { type: 'checkbox', checked: true, onchange: () => contar() }) }));
+    const marcados = () => checks.filter(x => x.el.checked);
+    function contar() {
+      const n = marcados().length;
+      criarBtn.textContent = n ? `Criar ${n} cartão${n > 1 ? 'ões' : ''} na Entrada` : 'Nenhum selecionado';
+      criarBtn.disabled = !n;
+    }
+    const marcarTodos = (v) => { for (const x of checks) x.el.checked = v; contar(); };
+    const statusChip = (s) => h('span', { class: `chip st-${s}`, style: { cursor: 'default' } }, ST[s]?.label || s);
+    const linhaNovo = ({ p, el }) => {
+      const nota = original.get(p.id)?.note;
+      return h('label', { class: 'check fila-envio-item', title: p.texto },
+        el,
+        h('div', { class: 'fila-envio-txt' },
+          h('div', null, h('b', null, p.titulo || '(sem título)'), ' ', statusChip(p.status)),
+          h('div', { class: 'muted' }, umaLinha(p.texto)),
+          p.status === 'espera' && nota ? h('div', { class: 'fila-envio-nota' }, '⏳ ', nota) : null));
+    };
+    const linhaFora = (x) => h('li', { title: x.prompt.texto },
+      h('b', null, x.prompt.titulo || '(sem título)'), ' — ',
+      x.cartao ? `${x.motivo}: #${x.cartao.numero} ${x.cartao.titulo} (${RT(x.cartao.estado)}${x.cartao.coluna !== 'entrada' ? ' · ' + nomeColunaUi(proj.id, x.cartao.coluna) : ''})` : x.motivo);
+
+    const enviar = async () => {
+      const sel = marcados().map(x => porIdEnvio.get(x.p.id)).filter(Boolean);
+      if (!sel.length) return;
+      criarBtn.disabled = true;
+      let r;
+      try { r = await api.fila.cmd('criarDePrompts', proj.id, sel); }
+      catch (e) { toast(limpo(e), true, 9000); contar(); return; }
+      m.close();
+      aberta = true; aba = 'tarefas'; vista = 'quadro'; localStorage.setItem('fila.vista', 'quadro');
+      if (state.currentProjectId !== proj.id) selectProject(proj.id);
+      await atualizarJa();
+      const n = r.criadas.length, fora = r.repetidos.length;
+      toast(n ? `${n} cartão${n > 1 ? 'ões' : ''} criado${n > 1 ? 's' : ''} na Entrada (#${r.criadas.map(t => t.numero).join(', #')}). Nenhum agente foi iniciado: revise as dependências e chame quando quiser.`
+        + (fora ? ` ${fora} já tinha${fora > 1 ? 'm' : ''} cartão e ficou de fora.` : '')
+        : 'Nenhum cartão novo: todos já estavam no quadro.', false, 9000);
+    };
+
+    const fora = [...previa.repetidos, ...previa.ignorados];
+    const m = openModal({
+      title: `Prompts ativos → 📥 Entrada · ${proj.name}`,
+      body: [
+        h('div', { class: 'hint', style: { marginTop: 0 } },
+          'Cada prompt marcado vira um cartão na Entrada do quadro, com o mesmo texto. Os cartões ficam parados: nenhum agente começa sozinho. ',
+          'Depois, ajuste as dependências (✎ no cartão) e arraste para um agente quando quiser começar. O texto e o status dos prompts não mudam.'),
+        previa.novos.length ? [
+          h('div', { class: 'fila-envio-cab' },
+            h('b', null, `Vão virar cartão (${previa.novos.length})`), h('span', { class: 'spacer' }),
+            h('button', { class: 'small ghost', onclick: () => marcarTodos(true) }, 'Todos'),
+            h('button', { class: 'small ghost', onclick: () => marcarTodos(false) }, 'Nenhum')),
+          h('div', { class: 'fila-envio' }, checks.map(linhaNovo)),
+        ] : h('div', { class: 'fila-aviso', style: { margin: '10px 0' } }, 'Todos os prompts ativos deste projeto já têm cartão no quadro. Nada a criar.'),
+        fora.length ? [
+          h('div', { class: 'fila-envio-cab' }, h('b', null, `Ficam de fora (${fora.length})`), h('span', { class: 'muted' }, ' · para não duplicar cartões')),
+          h('ul', { class: 'fila-envio-fora' }, fora.map(linhaFora)),
+        ] : null,
+      ],
+      foot: [h('span', { class: 'spacer' }), h('button', { onclick: () => m.close() }, previa.novos.length ? 'Cancelar' : 'Fechar'),
+        previa.novos.length ? criarBtn : null],
+    });
+    criarBtn.onclick = enviar;
+    contar();
+  }
+  const nomeColunaUi = (pid, coluna) => coluna === 'concluido' ? 'Concluído' : agentesDe(pid).find(a => a.id === coluna)?.nome || 'Entrada';
+
   // ------------------------------------------------------------------ limite de agentes do projeto
   // Um limite por projeto, sem teto somando todos: 10 aqui e 10 em outro projeto rodam juntos.
   function limiteBtn(proj) {
@@ -1224,6 +1314,6 @@ window.Fila = (() => {
     atualizarMotivos();
   }
 
-  return { init, render, novaTarefa, atualizar, abrir: () => alternar(true), sessaoWorktree, worktreesAtivas,
+  return { init, render, novaTarefa, enviarPromptsAtivos, atualizar, abrir: () => alternar(true), sessaoWorktree, worktreesAtivas,
     verificarIntegracoes: () => { ultimaPorFoco = 0; verificarIntegracoes(); } };
 })();

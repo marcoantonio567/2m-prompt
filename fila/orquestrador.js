@@ -529,19 +529,21 @@ function criarOrquestrador(opts) {
     const t = tarefa(id);
     if (!t || !temIntegracao(t)) return null;
     const wt = t.worktree;
-    const anterior = t.integracao || null;
     let r;
     try {
       const top = wt.top || (await W.topo(projeto(t.projectId)?.path));
       r = await I.verificarIntegracao(W, {
         top, pasta: wt.removidaEm ? null : wt.pasta, branch: wt.branch, baseSha: wt.baseSha,
-        destino: destinoDe(t), pontaConhecida: anterior?.pontaRegistrada || null,
+        destino: destinoDe(t), pontaConhecida: t.integracao?.pontaRegistrada || null,
       });
     } catch (e) {
       r = { estado: 'desconhecido', destino: destinoDe(t), motivo: 'erro ao consultar o Git: ' + e.message, avisos: [], pendentes: [], conflitantes: [], incertos: [] };
     }
     const atual = tarefa(id);
     if (!atual) return null;
+    // compara com o que está gravado agora: outra verificação do mesmo cartão pode ter terminado
+    // enquanto esta consultava o Git (senão as duas anotam a mesma mudança no diário)
+    const anterior = atual.integracao || null;
     // lembra o último commit da tarefa (serve para provar o merge depois que a branch for apagada)
     r.pontaRegistrada = r.ponta || anterior?.pontaRegistrada || null;
     if (r.estado === 'desconhecido' && anterior) {
@@ -615,6 +617,13 @@ function criarOrquestrador(opts) {
       const r = aplicar(e => F.criarTarefa(e, dados));
       ciclo();
       return r.tarefa;
+    },
+    // prompts ativos do projeto → cartões na Entrada (rascunho: nenhum agente começa; ver estados.js)
+    previaPrompts: (projectId, prompts) => F.previaPromptsParaQuadro(store.estado, projectId, prompts),
+    criarDePrompts: (projectId, prompts) => {
+      const r = aplicar(e => F.criarCartoesDePrompts(e, projectId, prompts));
+      const curto = (t) => ({ id: t.id, numero: t.numero, titulo: t.titulo });
+      return { criadas: r.criadas.map(curto), repetidos: r.repetidos, ignorados: r.ignorados };
     },
     editar: (id, campos) => aplicar(e => F.editarTarefa(e, id, campos)).tarefa,
     dependencias: (id, deps) => { const r = aplicar(e => F.definirDependencias(e, id, deps)); ciclo(); return r.tarefa; },

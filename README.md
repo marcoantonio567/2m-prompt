@@ -255,6 +255,15 @@ trabalhando ao mesmo tempo sem um mexer no que o outro está fazendo.
   - Enquanto um agente ou um teste trabalha no cartão, ele não muda de lista; *Parar* libera.
   - **✓ Concluído** só recebe cartões aprovados na **revisão**, com as mesmas regras da fila: testes obrigatórios valendo para os arquivos atuais e a sua aprovação.
     Arrastar para lá abre a revisão.
+- **📥 Prompts ativos de uma vez**: botão **📥 Ativos → Quadro** na lista de prompts (ou **📥 Prompts ativos** no cabeçalho do quadro).
+  Leva para a Entrada todos os prompts ativos do projeto (Pronto, Aguardando e Rascunho, ou seja, os que não estão como *Usado*).
+  - Antes abre uma **prévia**: o que vai virar cartão (dá para desmarcar um por um) e o que fica de fora.
+  - **Não duplica**: fica de fora o prompt que já tem cartão no projeto (mesmo prompt ou mesmo texto, ignorando espaços nas pontas)
+    e o segundo de dois prompts iguais no mesmo envio. Cartão cancelado não conta; concluído conta. Mandar de novo só cria o que falta.
+  - **Nada começa sozinho**: os cartões nascem parados na Entrada (sem worktree, fora da fila), mesmo que algum agente tenha *Começar sozinho*.
+    Revise as dependências (✎ no cartão) e arraste para um agente quando quiser começar.
+  - **Os prompts não mudam**: o cartão recebe o texto exatamente como está, e o status do prompt continua o mesmo
+    (ele só vira *Usado* quando o cartão é concluído, se a opção “Marcar como Usado” estiver ligada, como já acontecia).
 - **Onde cada coisa roda**: o cartão mostra `⎇ <branch>` (tracejado verde-água) quando tem worktree própria, ou "sem worktree ainda".
   A aba do terminal de um cartão também ganha borda tracejada verde-água e ⎇, com a branch e a pasta na dica, e a lista de projetos mostra `⎇ n`.
   O ponto colorido da aba e a pílula do cartão continuam mostrando o **estado** (rodando, sua vez, terminou): lugar e estado usam sinais diferentes.
